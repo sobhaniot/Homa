@@ -3,6 +3,7 @@
 import collections
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import re
 import secrets
 import shutil
 import signal
+import ssl
 import sqlite3
 import threading
 import time
@@ -20,6 +22,8 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 import paho.mqtt.client as mqtt
+from push_service import PushService
+from alert_service import AlertService
 
 ROOT = Path(__file__).parent
 MAX_PAYLOAD = 16384
@@ -43,6 +47,17 @@ def topic(value):
 
 
 def measurement(module, payload):
+    if module.get('protocol') in ('legacy_air_v1', 'legacy_lights_v1'):
+        try:
+            obj = json.loads(payload)
+            if not isinstance(obj, dict) or obj.get('type') != 'Info':
+                return False
+            if module['protocol'] == 'legacy_air_v1':
+                return all(isinstance(obj.get(k), (int, float)) and not isinstance(obj[k], bool)
+                           and math.isfinite(obj[k]) for k in ('Temp', 'Gas'))
+            return obj.get('SIM') in (0, 1)
+        except (ValueError, TypeError):
+            return False
     if module.get('kind') != 'refrigerator':
         return True
     # پیام اتصالِ یخچال، نمونهٔ دما نیست و نباید آخرین سنجش را جایگزین کند.
@@ -121,6 +136,13 @@ def module_ui(module, row):
             if field['editable']:
                 field.update(type='number', min=-50 if key == 'Temp' else 0.1, max=80 if key == 'Temp' else 30, step=0.1)
             fields.append(field)
+    if module.get('protocol') == 'legacy_lights_v1':
+        # فرمان لحظه‌ای است، نه وضعیت روشن/خاموش؛ مقدار قبلی هرگز بازپخش نمی‌شود.
+        fields = [f for f in fields if f['key'] != 'LampCommand'] + [dict(
+            key='LampCommand', label='فرمان چراغ‌ها', type='integer', visible=False, editable=True,
+            unit='', min=1, max=8, action=True,
+            choices=[dict(value=i, label=('چراغ '+str(i)) if i<=6 else
+                          ('همهٔ چراغ‌ها' if i==7 else 'شبیه‌سازی حضور')) for i in range(1,9)])]
     resolved = []
     for src in fields:
         field = dict(src)
@@ -130,11 +152,11 @@ def module_ui(module, row):
             value = module.get('parameter_values', {}).get(key)
         if value is None and module['kind'] == 'refrigerator':
             value = module.get({'Temp':'temperature', 'Hyster':'hysteresis'}.get(key, ''))
-        field['value'] = value
+        field['value'] = None if field.get('action') else value
         field['inferred'] = field['type'] == 'auto'
         field['type'] = field_type(value) if field['type'] == 'auto' else field['type']
         resolved.append(field)
-    revision = hashlib.sha256(encode([module['id'], module['kind'], module['route'], module['request_topic'],
+    revision = hashlib.sha256(encode([module['id'], module['kind'], module.get('protocol', 'param'), module['route'], module['request_topic'],
         [{k:v for k,v in f.items() if k != 'value'} for f in resolved if f['editable']]]).encode()).hexdigest()[:24]
     return dict(version=1, revision=revision, columns=module.get('columns', 2), order=module.get('order', 0),
                 refresh_seconds=module.get('client_interval', 30), fields=resolved)
@@ -145,6 +167,13 @@ def parameter_command(module, row, data):
         raise ValueError('تعریف فرم تغییر کرده؛ فرم را دوباره باز کنید')
     if data.get('confirm') is not True or not isinstance(data.get('values'), dict) or not data['values']:
         raise ValueError('مقادیر و تأیید صریح ارسال لازم است')
+    if module.get('protocol') == 'legacy_lights_v1':
+        if set(data['values']) != {'LampCommand'}:
+            raise ValueError('فقط یک فرمان چراغ مجاز است')
+        command = number(data['values']['LampCommand'], 1, 8, 'فرمان چراغ')
+        if int(command) != command:
+            raise ValueError('شماره فرمان باید صحیح باشد')
+        return dict(type='SIM') if command == 8 else dict(type='CMD', Lamp=int(command))
     fields = {f['key']:f for f in module_ui(module, row)['fields'] if f['editable']}
     payload = {'type':'Param'}
     for key, value in data['values'].items():
@@ -167,6 +196,15 @@ def parameter_command(module, row, data):
         all_fields = {f['key']: f for f in module_ui(module, row)['fields']}
         for key, low, high in [('Temp', -50, 80), ('Hyster', 0.1, 30)]:
             payload[key] = number(payload.get(key, all_fields.get(key, {}).get('value')), low, high, key)
+    if module.get('protocol') == 'legacy_air_v1':
+        # نسخهٔ زنده Param با هر چهار آستانه را انتظار دارد؛ تغییر جزئی نباید بقیه را صفر کند.
+        all_fields = {f['key']: f for f in module_ui(module, row)['fields']}
+        if not set(data['values']) <= {'TempH', 'TempL', 'GasH', 'GasL'}:
+            raise ValueError('فیلد هشدار زیرزمین نامعتبر است')
+        for key in ('TempH', 'TempL', 'GasH', 'GasL'):
+            payload[key] = number(payload.get(key, all_fields.get(key, {}).get('value')), 0, 100 if key.startswith('Temp') else 500, key)
+            if int(payload[key]) != payload[key]:
+                raise ValueError('آستانهٔ این فریم‌ویر باید صحیح باشد')
     return payload
 
 
@@ -206,14 +244,21 @@ def validate_module(data):
                   timeout=int(number(data.get('timeout', 90), 10, 604800, 'مهلت پاسخ')),
                   enabled=data.get('enabled', True) is True,
                   polling=data.get('polling', True) is True, share=share)
+    protocol = data.get('protocol', 'param')
+    if protocol not in ('param', 'legacy_air_v1', 'legacy_lights_v1'):
+        raise ValueError('قرارداد دستگاه نامعتبر است')
+    result['protocol'] = protocol
     for key, low, high in [('temperature', -50, 80), ('hysteresis', 0.1, 30)]:
         if data.get(key) is not None:
             result[key] = number(data[key], low, high, key)
     if 'fields' in data:
         result['fields'] = validate_fields(data['fields'])
-    result['columns'] = int(number(data.get('columns', 2), 1, 2, 'ستون'))
+    result['columns'] = int(number(data.get('columns', 2), 1, 5, 'ستون'))
     result['order'] = int(number(data.get('order', 0), 0, 10000, 'ترتیب'))
     result['client_interval'] = int(number(data.get('client_interval', 30), 5, 86400, 'فاصله تازه‌خوانی کارت'))
+    for key in ('tile_width', 'tile_height'):
+        if key in data:
+            result[key] = int(number(data[key], 320, 1800, 'اندازهٔ بلوک'))
     if 'parameter_values' in data:
         values=data['parameter_values']
         if not isinstance(values,dict) or len(values)>64:
@@ -392,6 +437,7 @@ class Collector:
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
             raise ValueError('ارسال به بروکر پذیرفته نشد')
         self.store.message(ident, 'tx', route, channel, payload)
+        return info
 
     def queue(self, ident, parameters=None):
         module = next((m for m in self.store.modules() if m['id'] == ident), None)
@@ -428,15 +474,34 @@ class Collector:
                 ui=module_ui(module, latest), latest=latest,
                 online=bool(latest and time.time()-latest['ts'] < module['timeout'])))
         items.sort(key=lambda m:(m['ui']['order'], m['name']))
-        return dict(version=1, installation=self.store.setting('installation'), settings_allowed=route == 'local', modules=items)
+        result = dict(version=1, installation=self.store.setting('installation'), settings_allowed=route == 'local', modules=items)
+        if route == 'local':
+            # نشانی اتصال مرجع مرکزی است؛ رمز، نام کاربری و شناسهٔ کلاینت سرور توزیع نمی‌شوند.
+            broker = self.external()
+            result['external_broker'] = dict(version=1, host=broker['host'], port=broker['port'],
+                tls=broker['tls'], enabled=broker['enabled'], requires_auth=bool(broker.get('username') or broker.get('password')))
+        return result
 
-    def apply_values(self, ident, data):
+    def apply_values(self, ident, data, direct=False):
         module = next((m for m in self.store.modules() if m['id'] == ident), None)
         if not module or not module['enabled']:
             raise ValueError('ماژول فعال پیدا نشد')
         command = parameter_command(module, self.store.latest(ident), data)
+        if direct and module['route']!='local':
+            raise ValueError('کنترل امن فقط به ماژول محلی مجاز است')
+        if direct or module.get('protocol') == 'legacy_lights_v1':
+            # فرمان کلیک مستقیم منتشر می‌شود؛ به صف چرخهٔ جمع‌آوری وارد نمی‌شود.
+            info = self.publish(module['route'], ident, module['request_topic'], encode(command))
+            # در callback خود MQTT منتظر loop همان thread نمی‌مانیم؛ HTTP می‌تواند خروج بسته را بررسی کند.
+            client = self.clients.get(module['route'])
+            if threading.current_thread() is not getattr(client, '_thread', None):
+                info.wait_for_publish(timeout=2)
+                if not info.is_published():
+                    raise ValueError('نتیجهٔ ارسال نامعلوم است؛ خودکار تکرار نمی‌شود')
+            return dict(sent=True, queued=False, device_acknowledged=False)
         self.queue(ident, command)
-        module['parameter_values']=dict(module.get('parameter_values',{}),**{k:v for k,v in command.items() if k!='type'})
+        if module.get('protocol') != 'legacy_lights_v1':
+            module['parameter_values']=dict(module.get('parameter_values',{}),**{k:v for k,v in command.items() if k!='type'})
         if module['kind'] == 'refrigerator':
             module.update(temperature=command['Temp'], hysteresis=command['Hyster'])
         self.store.save_module(module)
@@ -447,6 +512,15 @@ class Collector:
             return
         payload = message.payload.decode('utf-8', errors='replace')
         root = 'homa/' + self.store.setting('installation')
+        if route=='external' and message.topic==root+'/secure/request':
+            try:result=self.remote_control().handle(payload, bool(message.retain))
+            except Exception:
+                return
+            if result:
+                device,response=result
+                try:self.publish('external','',root+'/secure/'+device+'/response',response)
+                except ValueError:pass
+            return
         if message.topic == root+'/catalog/request' and not message.retain:
             try:
                 if json.loads(payload) == {'type':'Info'} and time.time()-self.last_catalog.get(route, 0) >= 2:
@@ -478,6 +552,11 @@ class Collector:
                 if not accepted:
                     continue
                 row = self.store.latest(module['id'])
+                if getattr(self, 'alert_sample', None):
+                    try:
+                        self.alert_sample(module, row)
+                    except Exception as error:
+                        print('Alert sample:', type(error).__name__, flush=True)
                 try:
                     self.local_state(module, row)
                 except ValueError:
@@ -548,6 +627,7 @@ class Collector:
                     return
                 root = 'homa/' + self.store.setting('installation')
                 c.subscribe(root+'/catalog/request', qos=0)
+                if route=='external':c.subscribe(root+'/secure/request',qos=0)
                 if route == 'local':
                     c.subscribe(root+'/modules/+/settings', qos=0)
                 for module in self.store.modules():
@@ -636,6 +716,34 @@ class Application:
                 self.store.db.commit()
             self.store.set_setting('measurement_schema_v1', True)
         self.collector = Collector(self.store, mqtt_password)
+        self._push = None
+        self._alerts = None
+        self._remote_control = None
+        self.collector.remote_control = lambda: self.remote_control
+        self.collector.alert_sample = lambda module, row: self.alerts.evaluate(module, row)
+
+    @property
+    def alerts(self):
+        with self.store.lock:
+            if self._alerts is None:
+                self._alerts = AlertService(self.store, lambda: self.push)
+            return self._alerts
+
+    @property
+    def remote_control(self):
+        with self.store.lock:
+            if self._remote_control is None:
+                from remote_control import RemoteControl
+                self._remote_control=RemoteControl(self.directory,self.store.setting('installation'),lambda ident,data:self.collector.apply_values(ident,data,direct=True),catalog=lambda:self.collector.catalog('local'))
+            return self._remote_control
+
+    @property
+    def push(self):
+        # در آزمون‌ها و نصب‌های قدیمی تنها در صورت نیاز پایگاه اعلان باز می‌شود.
+        with self.store.lock:
+            if self._push is None:
+                self._push = PushService(self.directory)
+            return self._push
 
     def set_account(self, username, password):
         if not isinstance(username, str) or not username.strip() or len(username) > 128:
@@ -734,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403, dict(error='درخواست از مبدأ دیگر مجاز نیست'))
         if self.command == 'GET' and path == '/api/auth-mode':
             return self.reply(200, dict(required=self.app.store.setting('web_auth_required', True)))
-        if self.command == 'GET' and path in ('/', '/app.js', '/style.css', '/schema.js', '/calendar.js', '/jalaali.js'):
+        if self.command == 'GET' and path in ('/', '/app.js', '/style.css', '/schema.js', '/mosaic.js', '/calendar.js', '/jalaali.js', '/alerts.js', '/broker-presets.js'):
             filename = 'index.html' if path == '/' else path[1:]
             mime = 'text/html; charset=utf-8' if path == '/' else ('text/css; charset=utf-8' if path.endswith('.css') else 'application/javascript; charset=utf-8')
             return self.reply(200, (ROOT / 'web' / filename).read_bytes(), mime)
@@ -770,6 +878,60 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, dict(ok=True))
         if self.command == 'GET' and path == '/api/config':
             return self.reply(200, self.app.config())
+        if path.startswith('/api/push/'):
+            if not isinstance(self.connection, ssl.SSLSocket):
+                return self.reply(403, dict(error='اعلان فقط از مسیر HTTPS ثبت می‌شود'))
+            if not ipaddress.ip_address(self.client_address[0]).is_private:
+                return self.reply(403, dict(error='ثبت و آزمون اعلان فقط در شبکهٔ محلی مجاز است'))
+            if self.command == 'GET' and path == '/api/push/status':
+                return self.reply(200, self.app.push.status())
+            if self.command == 'POST':
+                data = self.body()
+                if data.get('installation') != self.app.store.setting('installation'):
+                    raise ValueError('شناسهٔ خانه مطابقت ندارد')
+                if path == '/api/push/register':
+                    return self.reply(200, self.app.push.register(data))
+                if path == '/api/push/refresh':
+                    return self.reply(200, self.app.push.refresh(data))
+                if path == '/api/push/unregister':
+                    return self.reply(200, self.app.push.unregister(data))
+                if path == '/api/push/test':
+                    return self.reply(202, self.app.push.test(data))
+                if path in ('/api/push/alerts', '/api/push/alert-history', '/api/push/ack'):
+                    with self.app.push.lock:
+                        self.app.push.verify_device(data)
+                    if path.endswith('/ack'):
+                        ident = data.get('event_id', '')
+                        if not isinstance(ident, str) or not re.fullmatch('[a-f0-9]{32}', ident):
+                            raise ValueError('شناسهٔ هشدار نامعتبر است')
+                        return self.reply(200, self.app.alerts.acknowledge(ident))
+                    if path.endswith('/alert-history'):
+                        return self.reply(200, dict(events=self.app.alerts.recent_history()))
+                    return self.reply(200, dict(events=self.app.alerts.events()))
+            return self.reply(404, dict(error='مسیر اعلان پیدا نشد'))
+        alert_match = re.fullmatch('/api/modules/([a-z0-9_-]{1,40})/alerts', path)
+        if alert_match:
+            module = next((m for m in self.app.store.modules() if m['id'] == alert_match[1]), None)
+            if not module:
+                raise ValueError('ماژول پیدا نشد')
+            if self.command == 'GET':
+                return self.reply(200, dict(self.app.alerts.config(module['id']), events=self.app.alerts.events(module['id'])))
+            if self.command == 'PUT':
+                ui = module_ui(module, self.app.store.latest(module['id']))
+                fields = {f['key'] for f in ui['fields'] if f['type'] in ('number', 'integer') and not f.get('action')}
+                return self.reply(200, self.app.alerts.save(module['id'], self.body(), fields))
+        if self.command == 'GET' and path == '/api/alerts/history':
+            items = self.app.alerts.history(query.get('module',[''])[0], int(query.get('after',['0'])[0]), int(query.get('limit',['100'])[0]))
+            return self.reply(200, dict(items=items,next_after=items[-1]['id'] if items else int(query.get('after',['0'])[0])))
+        if self.command == 'GET' and path == '/api/alerts/events':
+            return self.reply(200, dict(events=self.app.alerts.events()))
+        ack_match = re.fullmatch('/api/alerts/([a-f0-9]{32})/ack', path)
+        if ack_match and self.command == 'POST':
+            return self.reply(200, self.app.alerts.acknowledge(ack_match[1]))
+        archive_alert = re.fullmatch('/api/alerts/archive/(register|page|ack)', path)
+        if archive_alert and ((archive_alert[1]=='page' and self.command=='GET') or (archive_alert[1]!='page' and self.command=='POST')):
+            data = {key: value[0] for key,value in query.items()} if self.command=='GET' else self.body()
+            return self.reply(200,self.app.alerts.archive(archive_alert[1],data))
         if self.command == 'POST' and path == '/api/archive/register':
             data = self.body()
             consumer = data.get('consumer', '')
@@ -876,6 +1038,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, self.app.config())
         if self.command == 'PUT' and path == '/api/modules':
             data = self.body()
+            previous = next((m for m in self.app.store.modules() if m['id'] == data.get('id')), None)
             validated = validate_module(data)
             parameters = None
             if data.get('apply_parameters') is True:
@@ -893,7 +1056,9 @@ class Handler(BaseHTTPRequestHandler):
                     result['device_acknowledged'] = False
                 except ValueError as error:
                     result['parameters_error'] = str(error)
-            self.app.collector.reconfigure()
+            if previous is None or any(previous.get(k) != module.get(k) for k in
+                    ('route','request_topic','response_topic','request_payload','enabled','polling','interval','share')):
+                self.app.collector.reconfigure()
             return self.reply(200, result)
         match = re.fullmatch('/api/modules/([a-z0-9_-]{1,40})(?:/(request|parameters))?', path)
         if match:
@@ -939,21 +1104,58 @@ class WebServer(ThreadingHTTPServer):
         return connection, address
 
 
+class PushHandler(Handler):
+    def dispatch(self):
+        # این listener رمزنگاری‌شده فقط برای اعلان و بررسی سلامت است، نه پنل مدیریت.
+        path = urlsplit(self.path).path
+        if not path.startswith('/api/push/') and path != '/api/health':
+            return self.reply(404, dict(error='مسیر پیدا نشد'))
+        return super().dispatch()
+
+
 def main():
     os.umask(0o077)
     app = Application(os.environ.get('HOMA_DATA', '/var/lib/homa'), os.environ['HOMA_ADMIN_PASSWORD'], os.environ['HOMA_MQTT_PASSWORD'])
     server = WebServer((os.environ.get('HOMA_BIND', '0.0.0.0'), int(os.environ.get('HOMA_PORT', '8080'))), Handler)
     server.app, server.started = app, time.monotonic()
+    tls_server = None
+    tls_folder = Path(os.environ.get('HOMA_PUSH_TLS_DIR', str(app.directory / 'push-tls')))
+    try:
+        tls_cert, tls_key = tls_folder / 'server.crt', tls_folder / 'server.key'
+        if tls_cert.is_file() and tls_key.is_file():
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(tls_cert, tls_key)
+            tls_server = WebServer((os.environ.get('HOMA_BIND', '0.0.0.0'), 8443), PushHandler)
+            tls_server.socket = context.wrap_socket(tls_server.socket, server_side=True)
+            tls_server.app, tls_server.started = app, server.started
+            threading.Thread(target=tls_server.serve_forever, daemon=True).start()
+    except OSError as error:
+        # خطای گواهی/پورتِ اعلان نباید جمع‌آوری MQTT و پنل اصلی را متوقف کند.
+        if tls_server:
+            tls_server.server_close()
+            tls_server = None
+        print('Push HTTPS unavailable:', type(error).__name__, flush=True)
     app.collector.thread.start()
+    app.push.thread.start()
+    app.alerts.thread.start()
     def shutdown(signum, frame):
         app.collector.stop.set()
+        app.push.stop.set()
+        app.alerts.stop.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
+        if tls_server:
+            threading.Thread(target=tls_server.shutdown, daemon=True).start()
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     print('Homa server ready', flush=True)
     server.serve_forever()
     app.collector.thread.join(timeout=5)
+    app.push.thread.join(timeout=12)
+    app.alerts.thread.join(timeout=5)
     server.server_close()
+    if tls_server:
+        tls_server.server_close()
 
 
 if __name__ == '__main__':

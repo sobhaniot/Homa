@@ -56,9 +56,10 @@ class TelemetryDatabase {
     return _factory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 2,
+        version: 3,
         onUpgrade: (db, oldVersion, _) async {
           if (oldVersion < 2) await _createArchive(db);
+          if (oldVersion < 3) await _createAlerts(db);
         },
         onCreate: (db, _) async {
           await db.execute('''
@@ -81,8 +82,99 @@ class TelemetryDatabase {
             )
           ''');
           await _createArchive(db);
+          await _createAlerts(db);
         },
       ),
+    );
+  }
+
+  Future<void> _createAlerts(DatabaseExecutor db) async {
+    await db.execute('''CREATE TABLE alert_history (
+      stream_id TEXT NOT NULL, remote_id INTEGER NOT NULL, event_id TEXT NOT NULL,
+      module_id TEXT NOT NULL, kind TEXT NOT NULL, received_at REAL NOT NULL,
+      payload TEXT NOT NULL, PRIMARY KEY(stream_id,remote_id))''');
+    await db.execute(
+      '''CREATE INDEX alert_history_module_time ON alert_history(module_id,received_at)''',
+    );
+    await db.execute('''CREATE TABLE alert_checkpoints (
+      stream_id TEXT PRIMARY KEY, remote_id INTEGER NOT NULL)''');
+  }
+
+  Future<int> alertCheckpoint(String stream) async {
+    final db = await _requireDatabase();
+    final rows = await db.query(
+      'alert_checkpoints',
+      where: 'stream_id=?',
+      whereArgs: [stream],
+    );
+    return rows.isEmpty ? 0 : rows.single['remote_id'] as int;
+  }
+
+  /// تاریخچهٔ هشدار و نشانگر دریافت در یک تراکنش؛ ACK فقط پس از این متد.
+  Future<void> commitAlertPage(
+    String stream,
+    List<Map<String, dynamic>> rows,
+    int cursor,
+  ) async {
+    final db = await _requireDatabase();
+    await db.transaction((txn) async {
+      final points = await txn.query(
+        'alert_checkpoints',
+        where: 'stream_id=?',
+        whereArgs: [stream],
+      );
+      final committed = points.isEmpty ? 0 : points.single['remote_id'] as int;
+      var previous = 0;
+      for (final row in rows) {
+        final id = row['id'];
+        if (id is! int ||
+            id <= previous ||
+            row['module_id'] is! String ||
+            row['event_id'] is! String ||
+            row['payload'] is! String ||
+            row['ts'] is! num ||
+            !(row['ts'] as num).isFinite ||
+            ![
+              'raised',
+              'resolved',
+              'reminder',
+              'acknowledged',
+            ].contains(row['kind'])) {
+          throw const FormatException('Invalid alert archive');
+        }
+        previous = id;
+        await txn.insert('alert_history', {
+          'stream_id': stream,
+          'remote_id': id,
+          'event_id': row['event_id'],
+          'module_id': row['module_id'],
+          'kind': row['kind'],
+          'received_at': row['ts'],
+          'payload': row['payload'],
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      if (cursor < committed ||
+          (rows.isEmpty ? cursor != committed : cursor != previous)) {
+        throw const FormatException('Invalid alert checkpoint');
+      }
+      await txn.insert('alert_checkpoints', {
+        'stream_id': stream,
+        'remote_id': cursor,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
+  Future<List<Map<String, Object?>>> readAlerts({
+    String? moduleId,
+    int limit = 200,
+  }) async {
+    final db = await _requireDatabase();
+    return db.query(
+      'alert_history',
+      where: moduleId == null ? null : 'module_id=?',
+      whereArgs: moduleId == null ? null : [moduleId],
+      orderBy: 'received_at DESC,remote_id DESC',
+      limit: limit.clamp(1, 500),
     );
   }
 
@@ -204,6 +296,9 @@ class TelemetryDatabase {
       'database_path': db.path,
       'archive_records': (await db.rawQuery(
         'SELECT COUNT(*) AS n FROM archive_records',
+      )).single['n'],
+      'alert_records': (await db.rawQuery(
+        'SELECT COUNT(*) AS n FROM alert_history',
       )).single['n'],
       'checkpoints': await db.query('archive_checkpoints'),
       'retention': 'permanent_on_windows',

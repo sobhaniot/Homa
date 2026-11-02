@@ -18,7 +18,7 @@ def main():
     source=Path(__file__).resolve().parent
     destination=Path('/opt/homa')
     ast.parse((source/'server.py').read_text())
-    expected=['server.py','web/index.html','web/app.js','web/style.css','web/schema.js','web/calendar.js','web/jalaali.js','web/LICENSE.jalaali-js']
+    expected=['server.py','push_service.py','alert_service.py','remote_control.py','web/alerts.js','web/broker-presets.js','web/index.html','web/app.js','web/style.css','web/schema.js','web/mosaic.js','web/calendar.js','web/jalaali.js','web/LICENSE.jalaali-js']
     for relative in expected:
         if not (source/relative).is_file():
             raise SystemExit('Missing file: '+relative)
@@ -26,6 +26,12 @@ def main():
     backup=Path('/var/backups/homa')/('ui-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
     backup.mkdir(parents=True,mode=0o700)
     shutil.copy2(destination/'server.py',backup/'server.py')
+    if (destination/'push_service.py').exists():
+        shutil.copy2(destination/'push_service.py',backup/'push_service.py')
+    if (destination/'alert_service.py').exists():
+        shutil.copy2(destination/'alert_service.py',backup/'alert_service.py')
+    if (destination/'remote_control.py').exists():
+        shutil.copy2(destination/'remote_control.py',backup/'remote_control.py')
     shutil.copytree(destination/'web',backup/'web')
     with sqlite3.connect('file:/var/lib/homa/homa.sqlite3?mode=ro',uri=True) as connection:
         with sqlite3.connect(backup/'homa.sqlite3') as snapshot:
@@ -50,10 +56,16 @@ def main():
             assert response.status==200
     except Exception:
         shutil.copy2(backup/'server.py',destination/'server.py')
+        if (backup/'push_service.py').exists():
+            shutil.copy2(backup/'push_service.py',destination/'push_service.py')
+        if (backup/'alert_service.py').exists():
+            shutil.copy2(backup/'alert_service.py',destination/'alert_service.py')
+        if (backup/'remote_control.py').exists():
+            shutil.copy2(backup/'remote_control.py',destination/'remote_control.py')
         shutil.copytree(backup/'web',destination/'web',dirs_exist_ok=True)
         subprocess.run(['systemctl','restart','homa'],check=True)
         raise
-    result='Homa UI update installed.\nPanel: http://192.168.1.12:8080\nBackup: '+str(backup)+'\n'
+    result='Homa UI update installed.\nPanel: http://192.168.1.55:8080\nBackup: '+str(backup)+'\n'
     result_file=Path('/home/sobhan/Homa-update-result.txt')
     result_file.write_text(result)
     shutil.chown(result_file,'sobhan','sobhan')

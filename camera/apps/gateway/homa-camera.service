@@ -1,0 +1,19 @@
+[Unit]
+Description=Homa encrypted camera gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sobhan
+ExecStart=/usr/bin/python3 /home/sobhan/homa-camera/gateway.py --config /home/sobhan/homa-camera/gateway.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

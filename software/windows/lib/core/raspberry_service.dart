@@ -25,11 +25,14 @@ class RaspberryService extends LegacyMqttService {
   Map<String, dynamic>? module;
   List<Map<String, dynamic>> moduleDefinitions = [];
   bool supportsServerUi = false;
+  Map<String, dynamic> contentLayouts = {};
   String? streamId;
   String? _consumer;
   String? syncError;
   bool needsLogin = false;
   bool authRequired = true;
+  Map<String, dynamic>? externalBroker;
+  DateTime? externalBrokerReceivedAt;
   @override
   bool get isConnected => _connected;
 
@@ -75,6 +78,22 @@ class RaspberryService extends LegacyMqttService {
     return body;
   }
 
+  Future<List<Map<String, dynamic>>> alertEvents() async {
+    if (_base == null || !isConnected) throw StateError('رزبری در دسترس نیست');
+    final result = await _request('GET', '/api/alerts/events');
+    return (result['events'] as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<void> acknowledgeAlert(String event) async {
+    if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(event)) {
+      throw const FormatException('شناسهٔ هشدار نامعتبر است');
+    }
+    if (_base == null || !isConnected) throw StateError('رزبری در دسترس نیست');
+    await _request('POST', '/api/alerts/$event/ack', {});
+  }
+
   Future<void> loginAndConnect(
     String host,
     int port,
@@ -107,6 +126,21 @@ class RaspberryService extends LegacyMqttService {
     _http = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     _base = _address(host, port);
     _token = null;
+    externalBroker = null;
+    externalBrokerReceivedAt = null;
+    final cachedBroker = await database.getSetting('pi_external_broker:$_base');
+    if (cachedBroker != null) {
+      try {
+        final cached = jsonDecode(cachedBroker) as Map<String, dynamic>;
+        final date = DateTime.tryParse(cached['received_at'] as String? ?? '');
+        if (date != null) {
+          externalBroker = _publicBroker(cached['broker']);
+          externalBrokerReceivedAt = date;
+        }
+      } catch (_) {
+        /* کش نامعتبر به‌عنوان تنظیم معتبر نمایش داده نمی‌شود. */
+      }
+    }
     if (await _session.exists()) {
       final saved = jsonDecode(await _session.readAsString());
       if (saved['url'] == _base.toString()) _token = saved['token'] as String?;
@@ -144,6 +178,10 @@ class RaspberryService extends LegacyMqttService {
       final stream = registration['stream_id'] as String;
       final through = registration['through'] as int;
       streamId = stream;
+      contentLayouts = Map<String, dynamic>.from(
+        jsonDecode(await database.getSetting('windows_content:$stream') ?? '{}')
+            as Map,
+      );
       var cursor = await database.archiveCheckpoint(stream);
       if (cursor > through) {
         throw StateError(
@@ -179,6 +217,22 @@ class RaspberryService extends LegacyMqttService {
         if (rows.length < 200 || cursor >= through) break;
       }
       if (!_active) return;
+      await _syncAlerts(stream);
+      final catalog = await _request('GET', '/api/catalog') as Map;
+      if (catalog['installation'] != stream) {
+        throw StateError('منبع تنظیمات بروکر با رزبری متصل یکسان نیست');
+      }
+      if (catalog['external_broker'] is Map) {
+        externalBroker = _publicBroker(catalog['external_broker']);
+        externalBrokerReceivedAt = DateTime.now().toUtc();
+        await database.saveSetting(
+          'pi_external_broker:$_base',
+          jsonEncode({
+            'broker': externalBroker,
+            'received_at': externalBrokerReceivedAt!.toIso8601String(),
+          }),
+        );
+      }
       final modules = await _request('GET', '/api/modules') as List;
       supportsServerUi = modules.every((m) => m['ui'] is Map);
       moduleDefinitions = modules
@@ -221,6 +275,82 @@ class RaspberryService extends LegacyMqttService {
   @override
   Future<void> syncTabletHistory() => syncNow();
 
+  Future<void> saveContentLayout(String id, Map<String, dynamic> value) async {
+    if (streamId == null) throw StateError('منبع مشخص نیست');
+    contentLayouts[id] = {
+      'field_columns': value['field_columns'],
+      'item_order': value['item_order'],
+    };
+    await database.saveSetting(
+      'windows_content:$streamId',
+      jsonEncode(contentLayouts),
+    );
+    reportStatus('چیدمان ذخیره شد');
+  }
+
+  Map<String, dynamic> _publicBroker(dynamic raw) {
+    if (raw is! Map ||
+        raw['version'] != 1 ||
+        raw['host'] is! String ||
+        !RegExp(r'^[a-zA-Z0-9.:-]{1,253}$').hasMatch(raw['host'] as String) ||
+        raw['port'] is! int ||
+        (raw['port'] as int) < 1 ||
+        (raw['port'] as int) > 65535 ||
+        raw['tls'] is! bool ||
+        raw['enabled'] is! bool ||
+        raw['requires_auth'] is! bool) {
+      throw const FormatException('تعریف بروکر خارجی رزبری نامعتبر است');
+    }
+    return {
+      for (final key in [
+        'version',
+        'host',
+        'port',
+        'tls',
+        'enabled',
+        'requires_auth',
+      ])
+        key: raw[key],
+    };
+  }
+
+  Future<void> _syncAlerts(String stream) async {
+    final info = await _request('POST', '/api/alerts/archive/register', {
+      'consumer': _consumer,
+    });
+    if (info['stream_id'] != stream) throw StateError('منبع هشدار تغییر کرد');
+    final through = info['through'] as int;
+    var cursor = await database.alertCheckpoint(stream);
+    if (cursor > through) {
+      throw StateError('شناسهٔ تاریخچهٔ هشدار عقب رفته است');
+    }
+    while (_active) {
+      final page = await _request(
+        'GET',
+        '/api/alerts/archive/page?consumer=$_consumer&after=$cursor&through=$through&limit=200',
+      );
+      if (!_active) return;
+      if (page['stream_id'] != stream) {
+        throw StateError('منبع هشدار حین انتقال تغییر کرد');
+      }
+      final rows = (page['items'] as List)
+          .map((r) => Map<String, dynamic>.from(r as Map))
+          .toList();
+      final next = page['next_after'] as int;
+      if (rows.isNotEmpty && next <= cursor) {
+        throw const FormatException('Alert cursor did not advance');
+      }
+      await database.commitAlertPage(stream, rows, next);
+      await _request('POST', '/api/alerts/archive/ack', {
+        'consumer': _consumer,
+        'stream_id': stream,
+        'after': next,
+      });
+      cursor = next;
+      if (rows.length < 200 || cursor >= through) break;
+    }
+  }
+
   Future<void> updatePolling(int seconds) async {
     if (seconds < 5 || seconds > 86400) {
       throw ArgumentError('بازهٔ مجاز ۵ تا ۸۶۴۰۰ ثانیه است');
@@ -245,7 +375,36 @@ class RaspberryService extends LegacyMqttService {
       'schema_revision': ui['revision'],
       'values': values,
     });
-    reportStatus('مقادیر در صف ارسال قرار گرفت؛ هنوز تأیید دستگاه نیست.');
+    reportStatus(
+      definition['protocol'] == 'legacy_lights_v1'
+          ? 'فرمان به بروکر ارسال شد؛ وضعیت واقعی چراغ تأیید نشده است.'
+          : 'مقادیر در صف ارسال قرار گرفت؛ هنوز تأیید دستگاه نیست.',
+    );
+  }
+
+  // چیدمان فقط در تنظیمات SQLite همین ویندوز است و به رزبری فرستاده نمی‌شود.
+  Future<void> _layoutWrite = Future.value();
+  Future<Map<String, dynamic>> loadModuleLayouts() async {
+    final raw = await database.getSetting('windows_mosaic_v1');
+    if (raw == null) return {};
+    final decoded = jsonDecode(raw);
+    return decoded is Map ? Map<String, dynamic>.from(decoded) : {};
+  }
+
+  Future<void> saveModuleLayout(Map<String, dynamic> definition) {
+    final work = _layoutWrite.then((_) async {
+      final layouts = await loadModuleLayouts();
+      final value = Map<String, dynamic>.from(
+        layouts[definition['id']] as Map? ?? {},
+      );
+      for (final key in ['order', 'tile_width', 'tile_height']) {
+        if (definition.containsKey(key)) value[key] = definition[key];
+      }
+      layouts[definition['id']] = value;
+      await database.saveSetting('windows_mosaic_v1', jsonEncode(layouts));
+    });
+    _layoutWrite = work.catchError((Object _) {});
+    return work;
   }
 
   @override

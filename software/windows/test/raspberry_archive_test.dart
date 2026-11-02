@@ -147,6 +147,24 @@ void main() {
             ack = data['after'] as int;
             result = {'ok': true};
           }
+        } else if (req.uri.path == '/api/alerts/archive/register') {
+          result = {'stream_id': 'test-pi', 'through': 0};
+        } else if (req.uri.path == '/api/alerts/archive/page') {
+          result = {'stream_id': 'test-pi', 'items': [], 'next_after': 0};
+        } else if (req.uri.path == '/api/alerts/archive/ack') {
+          result = {'ok': true};
+        } else if (req.uri.path == '/api/catalog') {
+          result = {
+            'installation': 'test-pi',
+            'external_broker': {
+              'version': 1,
+              'host': 'broker.emqx.io',
+              'port': 8883,
+              'tls': true,
+              'enabled': true,
+              'requires_auth': false,
+            },
+          };
         } else if (req.uri.path == '/api/modules') {
           result = [
             {'id': 'refrigerator', 'interval': 300, 'latest': rows.last},
@@ -177,6 +195,8 @@ void main() {
         failAck = false;
         await service.syncNow();
         expect(service.isConnected, true);
+        expect(service.externalBroker?['host'], 'broker.emqx.io');
+        expect(service.externalBroker?['tls'], true);
         expect(ack, 2);
         expect((await service.database.archiveStatus())['archive_records'], 2);
         expect(

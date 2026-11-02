@@ -2,18 +2,27 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:homa_camera/homa_camera.dart';
 
 import '../charts/temperature_chart.dart';
 import '../archive/archive_page.dart';
+import '../alerts_page.dart';
+
+import 'dart:convert';
+
 import '../core/control_api.dart';
 import '../core/raspberry_service.dart';
 import '../core/mqtt/legacy_mqtt_service.dart';
 import '../core/storage/telemetry_database.dart';
 import '../modules/refrigerator/refrigerator_snapshot.dart';
 import '../modules/server_module_cards.dart';
+import '../ui/glass_card.dart';
+import '../ui/mosaic_board.dart';
 
 class HomaApp extends StatelessWidget {
-  const HomaApp({super.key, this.mqttService});
+  const HomaApp({super.key, this.mqttService, this.initialRoute});
+
+  final String? initialRoute;
 
   final LegacyMqttService? mqttService;
 
@@ -23,6 +32,12 @@ class HomaApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Homa | پایش خانه',
+      initialRoute: initialRoute,
+      routes: {
+        '/cameras': (_) => const HomaCameraPage(),
+        '/cameras-external': (_) =>
+            const HomaCameraPage(initialExternalOnly: true),
+      },
       theme: ThemeData(
         useMaterial3: true,
         brightness: Brightness.dark,
@@ -566,87 +581,98 @@ class _DashboardPageState extends State<DashboardPage> {
       child: Scaffold(
         backgroundColor: Colors.transparent,
         body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final wide = constraints.maxWidth >= 1040;
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: ListView(
+            padding: const EdgeInsets.all(22),
+            children: [
+              _buildHeader(),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
                 children: [
-                  if (wide) _buildSideRail(),
-                  Expanded(
-                    child: ListView(
-                      padding: EdgeInsets.fromLTRB(wide ? 24 : 16, 22, 24, 28),
-                      children: [
-                        _buildHeader(),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: OutlinedButton.icon(
-                            onPressed: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) =>
-                                    ArchivePage(database: _mqtt.database),
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const HomaCameraPage(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.videocam_outlined),
+                    label: const Text('دوربین‌های خانه'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ArchivePage(database: _mqtt.database),
+                      ),
+                    ),
+                    icon: const Icon(Icons.manage_search),
+                    label: const Text('آرشیو داده‌ها و جستجو'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _mqtt is! RaspberryService
+                        ? null
+                        : () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => AlertsPage(
+                                archiveLabel: 'آرشیو محلی ویندوز',
+                                load: _mqtt.alertEvents,
+                                acknowledge: _mqtt.acknowledgeAlert,
+                                archive: () async =>
+                                    (await _mqtt.database.readAlerts(
+                                          limit: 500,
+                                        ))
+                                        .map(
+                                          (row) => <String, dynamic>{
+                                            ...Map<String, dynamic>.from(
+                                              jsonDecode(
+                                                row['payload'] as String,
+                                              ) as Map,
+                                            ),
+                                            'kind': row['kind'],
+                                            'ts': row['received_at'],
+                                          },
+                                        )
+                                        .toList(),
                               ),
                             ),
-                            icon: const Icon(Icons.manage_search),
-                            label: const Text('آرشیو داده‌ها و جستجو'),
                           ),
-                        ),
-                        const SizedBox(height: 20),
-                        _buildBrokerCard(),
-                        const SizedBox(height: 16),
-                        if (wide)
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(flex: 6, child: _buildFridgeCard()),
-                              const SizedBox(width: 16),
-                              Expanded(flex: 5, child: _buildChartCard()),
-                            ],
-                          )
-                        else ...[
-                          _buildFridgeCard(),
-                          const SizedBox(height: 16),
-                          _buildChartCard(),
-                        ],
-                        const SizedBox(height: 16),
-                        _buildFutureModulesCard(),
-                        const SizedBox(height: 12),
-                        _buildStorageNotice(),
-                      ],
-                    ),
+                    icon: const Icon(Icons.notifications_outlined),
+                    label: const Text('هشدارها و تاریخچه'),
                   ),
                 ],
-              );
-            },
+              ),
+              const SizedBox(height: 16),
+              _buildBrokerCard(),
+              const SizedBox(height: 16),
+              if (_mqtt is RaspberryService && _mqtt.supportsServerUi)
+                MosaicBoard(
+                  modules: _mqtt.moduleDefinitions,
+                  save: _mqtt.saveModuleLayout,
+                  load: _mqtt.loadModuleLayouts,
+                  builder: (m) => ServerModuleCards(
+                    key: ValueKey(m['id']),
+                    service: _mqtt,
+                    moduleId: m['id'],
+                    embedded: true,
+                  ),
+                )
+              else
+                _GlassCard(
+                  child: Column(
+                    children: [
+                      _buildFridgeCard(),
+                      const SizedBox(height: 16),
+                      _buildChartCard(),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 16),
+              _buildStorageNotice(),
+            ],
           ),
         ),
       ),
     );
   }
-
-  Widget _buildSideRail() => Container(
-    width: 76,
-    margin: const EdgeInsets.all(14),
-    decoration: BoxDecoration(
-      color: const Color(0xAA1B2D3A),
-      borderRadius: BorderRadius.circular(22),
-      border: Border.all(color: const Color(0x335E8191)),
-    ),
-    child: const Column(
-      mainAxisAlignment: MainAxisAlignment.start,
-      children: [
-        SizedBox(height: 22),
-        Icon(Icons.home_rounded, color: Color(0xFF38D6C5), size: 30),
-        SizedBox(height: 22),
-        Icon(Icons.thermostat_rounded, color: Colors.white70),
-        SizedBox(height: 22),
-        Icon(Icons.show_chart_rounded, color: Colors.white70),
-        Spacer(),
-        Icon(Icons.settings_rounded, color: Colors.white54),
-        SizedBox(height: 20),
-      ],
-    ),
-  );
 
   Widget _buildHeader() {
     final time = _lastReceived == null
@@ -777,6 +803,25 @@ class _DashboardPageState extends State<DashboardPage> {
         if (_rawError != null) ...[
           const SizedBox(height: 5),
           Text(_rawError!, style: const TextStyle(color: Color(0xFFFFA7A7))),
+        ],
+        if (_mqtt is RaspberryService) ...[
+          const SizedBox(height: 16),
+          const Text(
+            'بروکر خارجی · مدیریت از رزبری',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          SelectableText(
+            _mqtt.externalBroker == null
+                ? 'هنوز از رزبری دریافت نشده'
+                : '${_mqtt.externalBroker!['host']}:${_mqtt.externalBroker!['port']} · ${_mqtt.externalBroker!['tls'] == true ? 'TLS' : 'بدون TLS'}',
+            textDirection: TextDirection.ltr,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'فقط نمایشی؛ ویرایش در پنل رزبری.${_mqtt.externalBrokerReceivedAt == null ? '' : ' آخرین دریافت: ${_mqtt.externalBrokerReceivedAt!.toLocal().toString().split('.').first}'}${_mqtt.externalBroker?['enabled'] == false ? ' · اتصال خارجی غیرفعال' : ''}',
+            style: const TextStyle(color: Color(0xFFAAC4CD)),
+          ),
         ],
         const SizedBox(height: 10),
         Align(
@@ -925,40 +970,6 @@ class _DashboardPageState extends State<DashboardPage> {
     onSelected: (_) => _selectChartPeriod(value),
   );
 
-  Widget _buildFutureModulesCard() => _GlassCard(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const _SectionHeading(
-          icon: Icons.grid_view_rounded,
-          title: 'ماژول‌های خانه',
-        ),
-        const SizedBox(height: 12),
-        const Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            _ModuleChip(
-              icon: Icons.kitchen_rounded,
-              label: 'یخچال',
-              active: true,
-            ),
-            _ModuleChip(
-              icon: Icons.ac_unit_rounded,
-              label: 'کولر',
-              active: false,
-            ),
-            _ModuleChip(
-              icon: Icons.thermostat_rounded,
-              label: 'کنترل دما',
-              active: false,
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
-
   Widget _buildStorageNotice() => Text(
     'آرشیو اصلی و دائمی در SQLite کامپیوتر ذخیره می‌شود؛ رزبری بافر زمان خاموشی است. همگام‌سازی هر ۱۰ ثانیه، بدون وابستگی به تبلت.',
     style: TextStyle(color: Colors.white.withValues(alpha: .48), fontSize: 12),
@@ -1084,22 +1095,7 @@ class _GlassCard extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(18),
-    decoration: BoxDecoration(
-      color: const Color(0xCC1D303D),
-      borderRadius: BorderRadius.circular(22),
-      border: Border.all(color: const Color(0x55658091)),
-      boxShadow: const [
-        BoxShadow(
-          color: Color(0x28000000),
-          blurRadius: 22,
-          offset: Offset(0, 10),
-        ),
-      ],
-    ),
-    child: child,
-  );
+  Widget build(BuildContext context) => HomaGlassCard(child: child);
 }
 
 class _SectionHeading extends StatelessWidget {
@@ -1276,30 +1272,5 @@ class _LegendDot extends StatelessWidget {
       const SizedBox(width: 6),
       Text(label, style: TextStyle(color: Colors.white.withValues(alpha: .66))),
     ],
-  );
-}
-
-class _ModuleChip extends StatelessWidget {
-  const _ModuleChip({
-    required this.icon,
-    required this.label,
-    required this.active,
-  });
-  final IconData icon;
-  final String label;
-  final bool active;
-
-  @override
-  Widget build(BuildContext context) => Chip(
-    avatar: Icon(
-      icon,
-      size: 18,
-      color: active ? const Color(0xFF60E0CD) : Colors.white54,
-    ),
-    label: Text(label),
-    side: BorderSide(
-      color: active ? const Color(0x665EDCCC) : const Color(0x334D6370),
-    ),
-    backgroundColor: active ? const Color(0x3325CDB7) : const Color(0x33203142),
   );
 }

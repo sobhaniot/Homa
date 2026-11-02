@@ -28,6 +28,8 @@ environment:
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
 dependencies:
+  homa_camera:
+    path: ../../camera/flutter/homa_camera
   flutter:
     sdk: flutter
 
@@ -37,6 +39,10 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   sqflite_common_ffi: ^2.4.4
+dependency_overrides:
+  flutter_secure_storage_windows:
+    path: ../../camera/flutter/secure_storage_windows
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

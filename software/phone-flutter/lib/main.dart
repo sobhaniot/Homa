@@ -1,7 +1,13 @@
 import 'package:flutter/services.dart';
+import 'package:homa_camera/homa_camera.dart';
 
 import 'ui.dart';
 import 'module_details.dart';
+import 'mosaic_board.dart';
+import 'core/local_layout.dart';
+import 'push_settings.dart';
+import 'alerts_page.dart';
+import 'core/push_client.dart';
 
 import 'package:flutter/material.dart';
 
@@ -34,6 +40,11 @@ class HomaApp extends StatelessWidget {
     builder: (context, child) =>
         Directionality(textDirection: TextDirection.rtl, child: child!),
     home: Dashboard(controller: controller, autoStart: autoStart),
+    routes: {
+      '/cameras': (_) => const HomaCameraPage(),
+      '/cameras-external': (_) =>
+          const HomaCameraPage(initialExternalOnly: true),
+    },
   );
 }
 
@@ -49,6 +60,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   late final PhoneController controller;
   int page = 0;
   DateTime? _lastBack;
+  final _layout = LocalLayout();
   void handleBack() {
     if (page != 0) {
       setState(() => page = 0);
@@ -76,7 +88,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     controller =
         widget.controller ?? PhoneController(store: DeviceSettingsStore());
-    if (widget.autoStart) controller.start();
+    if (widget.autoStart) {
+      controller.start().then(
+        (_) => PushClient.refreshRegistration(
+          controller.settings.local.host,
+          controller.settings.installation,
+        ),
+      );
+    }
   }
 
   @override
@@ -85,6 +104,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       controller.suspend();
     }
     if (state == AppLifecycleState.resumed && widget.autoStart) {
+      PushClient.refreshRegistration(
+        controller.settings.local.host,
+        controller.settings.installation,
+      );
       if (!controller.connected) {
         controller.reconnect();
       } else {
@@ -135,9 +158,59 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                       ),
                     ),
                     IconButton(
+                      tooltip: 'هشدارها و تاریخچه',
+                      icon: const Icon(Icons.notifications_outlined),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => AlertsPage(
+                            archiveLabel: 'تاریخچهٔ تغییر وضعیت رزبری',
+                            load: () async =>
+                                (await PushClient.alertRequest(
+                                      controller.settings.local.host,
+                                      controller.settings.installation,
+                                      'alerts',
+                                    ))['events']
+                                    .cast<Map>()
+                                    .map<Map<String, dynamic>>(
+                                      (e) => Map<String, dynamic>.from(e),
+                                    )
+                                    .toList(),
+                            archive: () async =>
+                                (await PushClient.alertRequest(
+                                      controller.settings.local.host,
+                                      controller.settings.installation,
+                                      'alert-history',
+                                    ))['events']
+                                    .cast<Map>()
+                                    .map<Map<String, dynamic>>(
+                                      (e) => Map<String, dynamic>.from(e),
+                                    )
+                                    .toList(),
+                            acknowledge: (event) async {
+                              await PushClient.alertRequest(
+                                controller.settings.local.host,
+                                controller.settings.installation,
+                                'ack',
+                                event,
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
                       tooltip: 'اتصال مجدد',
                       onPressed: () => controller.reconnect(),
                       icon: const Icon(Icons.refresh),
+                    ),
+                    IconButton(
+                      tooltip: 'دوربین‌های خانه',
+                      icon: const Icon(Icons.videocam_outlined),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const HomaCameraPage(),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -155,7 +228,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         controller.route == 'local'
                             ? 'متصل به بروکر داخلی'
                             : controller.route == 'external'
-                            ? 'متصل به بروکر خارجی • فقط خواندن'
+                            ? (controller.remote.ready
+                                  ? 'اتصال خارجی امن'
+                                  : 'اتصال خارجی؛ جفت نشده')
                             : 'اولویت: داخلی سپس خارجی',
                         style: const TextStyle(color: mint),
                       ),
@@ -188,52 +263,63 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   const SizedBox(height: 12),
                   if (!controller.catalogLoaded)
                     const Text('در انتظار فهرست ماژول‌ها از رزبری…'),
-                  for (final module in controller.modules)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 14),
-                      child: Glass(
-                        child: ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: Icon(
-                            module.id.contains('refrigerator')
-                                ? Icons.kitchen
-                                : Icons.sensors,
-                            color: mint,
-                            size: 30,
-                          ),
-                          title: Text(
-                            module.title,
-                            style: const TextStyle(fontSize: 23),
-                          ),
-                          subtitle: Text(
-                            module.online
-                                ? 'پاسخ تازه موجود است'
-                                : 'بدون پاسخ تازه',
-                            style: const TextStyle(color: Colors.white60),
-                          ),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () {
-                            _lastBack = null;
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute<void>(
-                                builder: (_) => ModuleDetails(
-                                  id: module.id,
-                                  controller: controller,
-                                ),
-                              ),
-                            );
+                  MosaicBoard(
+                    key: const ValueKey('phone-mosaic'),
+                    modules: controller.modules
+                        .map(
+                          (module) => <String, dynamic>{
+                            'id': module.id,
+                            'name': module.title,
                           },
+                        )
+                        .toList(),
+                    load: widget.controller == null
+                        ? _layout.load
+                        : () async => <String, dynamic>{},
+                    save: widget.controller == null
+                        ? _layout.save
+                        : (_) async {},
+                    builder: (item) {
+                      final module = controller.modules.firstWhere(
+                        (module) => module.id == item['id'],
+                      );
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          module.id.contains('refrigerator')
+                              ? Icons.kitchen
+                              : Icons.sensors,
+                          color: mint,
+                          size: 30,
                         ),
-                      ),
-                    ),
+                        title: Text(
+                          module.title,
+                          style: const TextStyle(fontSize: 23),
+                        ),
+                        subtitle: Text(
+                          module.online
+                              ? 'پاسخ تازه موجود است'
+                              : 'بدون پاسخ تازه',
+                          style: const TextStyle(color: Colors.white60),
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () {
+                          _lastBack = null;
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => ModuleDetails(
+                                id: module.id,
+                                controller: controller,
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
                   if (controller.catalogLoaded && controller.modules.isEmpty)
                     const Text('ماژول فعالی در فهرست رزبری نیست.'),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'ماژول‌ها و ظاهر کارت‌ها در پنل رزبری تعریف می‌شوند؛ برای دیدن اطلاعات هر ماژول، آن را لمس کنید.',
-                    style: TextStyle(color: Colors.white54, height: 1.8),
-                  ),
                 ],
                 if (page == 1)
                   Glass(
@@ -249,7 +335,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           .toList(),
                     ),
                   ),
-                if (page == 2) settingsCard(),
+                if (page == 2) ...[
+                  settingsCard(),
+                  const SizedBox(height: 16),
+                  PushSettingsCard(
+                    localHost: controller.settings.local.host,
+                    installation: controller.settings.installation,
+                  ),
+                ],
               ],
             ),
           ),
@@ -287,18 +380,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 12),
         Text(
-          'خارجی: ${controller.settings.external.host}:${controller.settings.external.port}',
+          controller.settings.externalFromServer
+              ? 'بروکر خارجی رزبری: ${controller.settings.external.host}:${controller.settings.external.port} · ${controller.settings.external.tls ? 'TLS' : 'بدون TLS'}'
+              : 'بروکر خارجی: هنوز از رزبری دریافت نشده',
+        ),
+        const SizedBox(height: 8),
+        Text(
+          controller.settings.externalFromServer
+              ? 'دریافت: ${controller.settings.externalReceivedAt!.toLocal().toString().split('.').first}${controller.settings.externalEnabled ? '' : ' · غیرفعال'}'
+              : 'دریافت نشده',
+          style: const TextStyle(color: Colors.white70, height: 1.7),
         ),
         const SizedBox(height: 20),
         FilledButton.icon(
           onPressed: brokerEditor,
           icon: const Icon(Icons.settings_ethernet),
-          label: const Text('تنظیم بروکرها و شناسهٔ خانه'),
-        ),
-        const SizedBox(height: 20),
-        const Text(
-          'بروکر خارجی فعلی عمومی و بدون رمزنگاری است. فقط دادهٔ غیرحساس را به اشتراک بگذارید. ارسال فرمان کنترلی از این مسیر غیرفعال است.',
-          style: TextStyle(color: Colors.amber, height: 1.8),
+          label: const Text('تنظیم اتصال داخلی و شناسهٔ خانه'),
         ),
       ],
     ),
@@ -308,30 +405,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final fields = [
       s.local.host,
       '${s.local.port}',
-      s.external.host,
-      '${s.external.port}',
       s.installation,
     ].map((v) => TextEditingController(text: v)).toList();
     await editor(
       'تنظیمات ارتباط',
       fields,
-      [
-        'آدرس داخلی (بدون tcp://)',
-        'پورت داخلی',
-        'آدرس خارجی',
-        'پورت خارجی',
-        'شناسهٔ خانه در رزبری',
-      ],
+      ['آدرس داخلی (بدون tcp://)', 'پورت داخلی', 'شناسهٔ خانه در رزبری'],
       () => PhoneSettings(
         local: Endpoint(
           fields[0].text.trim(),
           int.tryParse(fields[1].text) ?? 0,
         ),
-        external: Endpoint(
-          fields[2].text.trim(),
-          int.tryParse(fields[3].text) ?? 0,
-        ),
-        installation: fields[4].text.trim(),
+        installation: fields[2].text.trim(),
       ),
     );
   }

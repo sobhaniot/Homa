@@ -7,7 +7,9 @@ import 'package:homa_mobile/core/settings.dart';
 import 'package:homa_mobile/core/connection.dart';
 
 class MemoryStore implements SettingsStore {
-  PhoneSettings value = const PhoneSettings();
+  PhoneSettings value;
+  MemoryStore({PhoneSettings? settings})
+    : value = settings ?? const PhoneSettings();
   @override
   Future<PhoneSettings> load() async => value;
   @override
@@ -122,7 +124,9 @@ void main() {
   }) {
     var index = 0;
     return PhoneController(
-      store: MemoryStore(),
+      store: MemoryStore(
+        settings: PhoneSettings(externalReceivedAt: DateTime.utc(2026, 10, 30)),
+      ),
       retryDelay: retry,
       linkFactory: () {
         final link = FakeLink(outcomes[index++], attempts);
@@ -287,6 +291,52 @@ void main() {
     );
     expect((await pending)['device_acknowledged'], false);
   });
+  test(
+    'lamp command sends immediately and reconnect never replays it',
+    () async {
+      final c = create([true, true]);
+      addTearDown(c.dispose);
+      await c.start();
+      deliverCatalog(c, links.single);
+      const lamp = ModuleProfile(
+        'home-lights',
+        'چراغ',
+        30,
+        revision: 'lamp-revision',
+      );
+      final pending = c.saveValues(lamp, {'LampCommand': 1});
+      final packet = links.single.sent.last;
+      expect(
+        packet.startsWith('${c.settings.root(lamp.id)}/settings '),
+        isTrue,
+      );
+      final data = jsonDecode(packet.substring(packet.indexOf(' ') + 1));
+      expect(data['values'], {'LampCommand': 1});
+      links.single.receive!(
+        'homa/${c.settings.installation}/clients/${c.clientId}/result',
+        jsonEncode({
+          'request_id': data['request_id'],
+          'sent': true,
+          'queued': false,
+          'device_acknowledged': false,
+        }),
+      );
+      expect((await pending)['queued'], false);
+      c.suspend();
+      await expectLater(
+        c.saveValues(lamp, {'LampCommand': 2}),
+        throwsStateError,
+      );
+      await c.reconnect();
+      expect(
+        links
+            .expand((link) => link.sent)
+            .where((p) => p.contains('/settings '))
+            .length,
+        1,
+      );
+    },
+  );
   test(
     'public broker cannot send settings even if catalog claims permission',
     () async {

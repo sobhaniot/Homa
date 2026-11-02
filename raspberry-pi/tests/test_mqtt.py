@@ -24,11 +24,15 @@ def wait_for(check, timeout=15):
 
 class Integration(unittest.TestCase):
     def test_roundtrip_polling_sharing_and_retained(self):
-        password = json.loads(Path('/etc/homa/credentials.json').read_text())['mqtt']
+        # بروکر محلی فعلی با تصمیم مالک بدون رمز است؛ آزمون به فایل رمز قدیمی وابسته نیست.
+        password = ''
         folder = tempfile.TemporaryDirectory()
         app = Application(folder.name, 'test-only-password', password)
+        # این آزمون هر دو مسیر را روی یک بروکر شبیه‌سازی می‌کند؛ انتشار کش محلی
+        # با اشتراک بیرونی اشتباه نشود (کش محلی در آزمون‌های جدا پوشش داده می‌شود).
+        app.collector.local_state = lambda *args: None
         app.store.delete_module('refrigerator')
-        app.store.set_setting('external', dict(enabled=True,host='127.0.0.1',port=1883,username='homa',password=password,tls=False,client_id='homa-test-ext-'+secrets.token_hex(4)))
+        app.store.set_setting('external', dict(enabled=True,host='127.0.0.1',port=1883,username='',password=password,tls=False,client_id='homa-test-ext-'+secrets.token_hex(4)))
         ident = 'test_' + secrets.token_hex(4)
         request, response = 'integration/'+ident+'/info', 'integration/'+ident+'/result'
         module = app.store.save_module(dict(id=ident,name='آزمون مستقل',route='local',request_topic=request,response_topic=response,
@@ -36,7 +40,6 @@ class Integration(unittest.TestCase):
         remote_root = 'homa/'+app.store.setting('installation')+'/modules/'+ident
         requests, shared, parameters = [], [], []
         simulated = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='sim-'+ident)
-        simulated.username_pw_set('homa', password)
         ready = threading.Event()
         def connected(client, userdata, flags, reason, props):
             self.assertFalse(reason.is_failure)

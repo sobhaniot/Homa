@@ -1,0 +1,13 @@
+name: homa_camera
+description: Shared encrypted camera viewer for Homa phone and Windows apps.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  mqtt_client: ^10.13.0
+  cryptography: ^2.7.0
+  flutter_secure_storage: ^9.2.4
+  path_provider: ^2.1.5

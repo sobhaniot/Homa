@@ -107,6 +107,24 @@ class HTTPTests(unittest.TestCase):
         self.assertFalse(self.request('GET', '/api/auth-mode', authorized=False)[1]['required'])
         self.assertEqual(self.request('GET', '/api/config', authorized=False)[0], 200)
 
+    def test_alert_rules_are_separate_and_require_panel_auth(self):
+        module=self.app.store.modules()[0]
+        self.app.store.receive(module,'external',module['response_topic'],'{"type":"Info","TempIn":4}')
+        path='/api/modules/refrigerator/alerts'
+        self.assertEqual(self.request('GET',path,authorized=False)[0],401)
+        status,initial=self.request('GET',path)
+        self.assertEqual(status,200);self.assertEqual(initial['rules'],[])
+        data=dict(revision=0,rules=[dict(name='دمای بالا',field='TempIn',threshold=12,enabled=False)])
+        self.assertEqual(self.request('PUT',path,data)[0],200)
+        self.assertEqual(self.request('PUT',path,data)[0],400)
+        self.assertFalse(any(r['direction']=='tx' for r in self.app.store.rows('messages')))
+        status,result=self.request('POST','/api/alerts/archive/register',dict(consumer='test-win'))
+        self.assertEqual(status,200);self.assertEqual(result['through'],0)
+        status,page=self.request('GET','/api/alerts/archive/page?consumer=test-win&after=0&through=0')
+        self.assertEqual(status,200);self.assertEqual(page['items'],[])
+        status,_=self.request('POST','/api/alerts/archive/ack',dict(consumer='test-win',stream_id=result['stream_id'],after=0))
+        self.assertEqual(status,200)
+
     def test_account_change(self):
         change = dict(current_password='wrong', username='sobhan-test', password='new-test-password')
         self.assertEqual(self.request('POST', '/api/account', change)[0], 403)

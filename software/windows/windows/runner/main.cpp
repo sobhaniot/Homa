@@ -12,7 +12,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (app_mutex && ::GetLastError() == ERROR_ALREADY_EXISTS) {
     ::CloseHandle(app_mutex);
     HWND existing = ::FindWindowW(nullptr, L"homa_control");
-    if (existing) { ::ShowWindow(existing, SW_RESTORE); ::SetForegroundWindow(existing); }
+    if (existing) { ::ShowWindow(existing, ::IsIconic(existing) ? SW_RESTORE : SW_SHOW); ::SetForegroundWindow(existing); }
     return EXIT_SUCCESS;
   }
   // Attach to console when present (e.g., 'flutter run') or create a

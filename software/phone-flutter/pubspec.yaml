@@ -28,10 +28,14 @@ environment:
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
 dependencies:
+  homa_camera:
+    path: ../../camera/flutter/homa_camera
   flutter:
     sdk: flutter
 
   mqtt_client: ^10.13.0
+  cryptography: ^2.7.0
+  flutter_secure_storage: ^9.2.4
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
@@ -58,6 +62,8 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  assets:
+    - assets/homa-push-ca.pem
 
   # To add assets to your application, add an assets section, like this:
   # assets:

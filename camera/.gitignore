@@ -1,0 +1,7 @@
+reports/
+dist/
+vendor/
+.local/
+__pycache__/
+.venv/
+.env

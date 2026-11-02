@@ -19,15 +19,25 @@ var HomaSchema=(function(){
   }
   var columns,order,interval;
   function open(module,api,message){current=module;send=api;notify=message;host.textContent='';rows=[];
+    if(current){var alerts=node('button','هشدارها و سطح هشدار');alerts.type='button';alerts.className='secondary';alerts.onclick=function(){HomaAlerts.open(current,send,notify);};host.appendChild(alerts);}
     host.appendChild(node('h3','چیدمان و فیلدهای مشترک همهٔ نمایشگرها'));
     host.appendChild(node('p','نوع از آخرین پیام پیشنهاد می‌شود. فقط فیلدی را قابل تنظیم کنید که فریم‌ور واقعاً در پیام Param می‌پذیرد. انتخاب نوع و حدود را پیش از ذخیره بررسی کنید.'));
     var ui=module&&module.ui||{columns:2,order:0,refresh_seconds:30,fields:[]},layout=node('div');layout.className='fields';
-    columns=input(layout,'ستون‌های اطلاعات (۱ یا ۲)',ui.columns,'number');columns.min='1';columns.max='2';order=input(layout,'ترتیب کارت',ui.order,'number');order.min='0';interval=input(layout,'فاصلهٔ تازه‌خوانی نمایشگر (ثانیه)',ui.refresh_seconds,'number');interval.min='5';host.appendChild(layout);
-    var list=node('div');list.id='schemaRows';host.appendChild(list);(ui.fields||[]).forEach(add);
+    columns=input(layout,'ستون‌های اطلاعات (۱ تا ۵)',ui.columns,'number');columns.min='1';columns.max='5';order=input(layout,'ترتیب کارت',ui.order,'number');order.min='0';interval=input(layout,'فاصلهٔ تازه‌خوانی نمایشگر (ثانیه)',ui.refresh_seconds,'number');interval.min='5';host.appendChild(layout);
+    var list=node('div');list.id='schemaRows';host.appendChild(list);(ui.fields||[]).filter(function(f){return !f.action;}).forEach(add);
     var plus=node('button','+ فیلد دستی');plus.type='button';plus.onclick=function(){add({key:'',label:'',type:'auto',visible:true});};host.appendChild(plus);
     var detect=node('button','دریافت نمونه و تشخیص فیلدها');detect.type='button';detect.className='secondary';detect.onclick=function(){if(!current)return notify('ابتدا کارت و تاپیک‌هایش را ذخیره کنید؛ سپس بعد از دریافت اولین پاسخ، کارت را دوباره باز کنید.');send('POST','/api/modules/'+current.id+'/request',{},function(error){notify(error||'درخواست اطلاعات فرستاده شد؛ پس از دریافت پاسخ کارت را ببندید و دوباره باز کنید.');});};host.appendChild(detect);
     if(!ui.fields.length)host.appendChild(node('p','هنوز پیام نمونه نداریم. کارت را ذخیره کنید و پس از اولین پاسخ باز کنید؛ یا فیلد را دستی تعریف کنید.'));
-    var editable=(ui.fields||[]).filter(function(f){return f.editable;});if(!editable.length||!current)return;
+    // فرمان‌های لحظه‌ای مستقل از ذخیرهٔ فرم‌اند و فقط با تأیید ارسال می‌شوند.
+    if(current)(ui.fields||[]).filter(function(f){return f.action;}).forEach(function(f){
+      var group=node('div');group.className='fields';
+      (f.choices||[]).forEach(function(choice){var button=node('button',choice.label);button.type='button';button.onclick=function(){
+        // کلیک روی دکمه، درخواست مستقیم کاربر برای فرمان لحظه‌ای است.
+        var values={};values[f.key]=choice.value;button.disabled=true;
+        send('POST','/api/modules/'+current.id+'/settings',{values:values,confirm:true,schema_revision:ui.revision},function(error){button.disabled=false;notify(error||'فرمان ارسال شد؛ وضعیت واقعی چراغ تأیید نشده است.');});
+      };group.appendChild(button);});host.appendChild(group);
+    });
+    var editable=(ui.fields||[]).filter(function(f){return f.editable&&!f.action;});if(!editable.length||!current)return;
     host.appendChild(node('h3','مقادیر قابل تنظیم دستگاه'));var values=[],box=node('div');box.className='fields';editable.forEach(function(f){var i=input(box,f.label,f.value,f.type==='boolean'?'checkbox':f.type==='text'?'text':'number');if(i.type==='number'){i.step=f.type==='integer'?'1':(f.step||'any');if(f.min!==undefined)i.min=f.min;if(f.max!==undefined)i.max=f.max;}values.push({field:f,input:i});});host.appendChild(box);
     var apply=node('button','ارسال مقادیر به دستگاه');apply.type='button';apply.onclick=function(){var data={};for(var i=0;i<values.length;i++){var item=values[i],f=item.field,v=item.input;if(v.type==='checkbox')data[f.key]=v.checked;else if(f.type==='text')data[f.key]=v.value;else {if(v.value.trim()===''||!isFinite(Number(v.value)))return notify('مقدار '+f.label+' نامعتبر است');data[f.key]=Number(v.value);}}for(var vi=0;vi<values.length;vi++){var vf=values[vi].field,oldValue=vf.type==='boolean'?vf.value===true:vf.value;if((vf.type==='number'||vf.type==='integer')&&oldValue!==null&&oldValue!==undefined)oldValue=Number(oldValue);if(data[vf.key]===oldValue)delete data[vf.key];}if(!Object.keys(data).length)return notify('مقداری تغییر نکرده است');if(!confirm('این مقادیر واقعاً برای دستگاه ارسال شوند؟'))return;apply.disabled=true;send('POST','/api/modules/'+current.id+'/settings',{values:data,confirm:true,schema_revision:ui.revision},function(error){apply.disabled=false;notify(error||'در صف ارسال قرار گرفت؛ هنوز تأیید دریافت دستگاه نیست.');});};host.appendChild(apply);
   }

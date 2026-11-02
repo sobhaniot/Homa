@@ -1,30 +1,51 @@
 import 'package:flutter/material.dart';
 
 import '../core/raspberry_service.dart';
+import '../ui/glass_card.dart';
+import '../module_command_buttons.dart';
+import 'module_history.dart';
+import 'content_layout.dart';
 
-/// نام، فیلدها، ترتیب و نوع فرم از رزبری می‌آیند؛ فیلد ثابت مخصوص یخچال نداریم.
+/// مشخصات و نوع فیلدها از رزبری است؛ ترتیب و ستون‌بندی فقط در همین ویندوز ذخیره می‌شود.
 class ServerModuleCards extends StatelessWidget {
   final RaspberryService service;
-  const ServerModuleCards({super.key, required this.service});
+  final String? moduleId;
+  final bool embedded;
+  const ServerModuleCards({
+    super.key,
+    required this.service,
+    this.moduleId,
+    this.embedded = false,
+  });
+  Widget frame({required Widget child}) =>
+      embedded ? child : HomaGlassCard(child: child);
   @override
   Widget build(BuildContext context) => Column(
     children: [
-      for (final module in service.moduleDefinitions)
+      for (final module in service.moduleDefinitions.where(
+        (m) => moduleId == null || m['id'] == moduleId,
+      ))
         Padding(
           padding: const EdgeInsets.only(bottom: 16),
-          child: Card(
+          child: frame(
             child: Padding(
-              padding: const EdgeInsets.all(20),
+              padding: EdgeInsets.zero,
               child: Builder(
                 builder: (context) {
                   final ui = module['ui'] as Map?;
-                  final fields = (ui?['fields'] as List? ?? [])
-                      .where((f) => f['visible'] == true)
-                      .toList();
+                  final layout = Map<String, dynamic>.from(
+                    service.contentLayouts[module['id']] as Map? ?? {},
+                  );
+                  final fields = contentItems(
+                    ui?['fields'] as List? ?? [],
+                    layout,
+                  );
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Row(
+                        // عنوان سمت راست و تنظیمات سمت چپ، مستقل از محیط نمایش.
+                        textDirection: TextDirection.rtl,
                         children: [
                           Expanded(
                             child: Text(
@@ -35,10 +56,42 @@ class ServerModuleCards extends StatelessWidget {
                               ),
                             ),
                           ),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFF60E0CD),
+                              backgroundColor: const Color(0xFF244550),
+                              side: const BorderSide(color: Color(0xFF477C83)),
+                              minimumSize: const Size(48, 48),
+                            ),
+                            label: const Text('چیدمان'),
+                            icon: const Icon(
+                              Icons.dashboard_customize_outlined,
+                            ),
+                            onPressed: () async {
+                              final result = await contentLayoutEditor(
+                                context,
+                                ui?['fields'] as List? ?? [],
+                                layout,
+                              );
+                              if (result != null) {
+                                await service.saveContentLayout(
+                                  module['id'] as String,
+                                  result,
+                                );
+                              }
+                            },
+                          ),
+                          const SizedBox(width: 8),
                           IconButton(
                             tooltip: 'تنظیمات دستگاه',
+                            style: IconButton.styleFrom(
+                              foregroundColor: const Color(0xFF60E0CD),
+                              backgroundColor: const Color(0xFF244550),
+                              side: const BorderSide(color: Color(0xFF477C83)),
+                              minimumSize: const Size(48, 48),
+                            ),
                             onPressed: () => edit(context, module),
-                            icon: const Icon(Icons.settings),
+                            icon: const Icon(Icons.settings_rounded, size: 28),
                           ),
                         ],
                       ),
@@ -53,59 +106,75 @@ class ServerModuleCards extends StatelessWidget {
                         builder: (context, c) {
                           final columns = c.maxWidth < 300
                               ? 1
-                              : ((ui?['columns'] as num?)?.toInt() ?? 2).clamp(
+                              : (layout['field_columns'] as int? ?? 2).clamp(
                                   1,
-                                  2,
+                                  5,
                                 );
                           return Wrap(
                             spacing: 12,
                             runSpacing: 12,
-                            children: fields
-                                .map(
-                                  (f) => SizedBox(
-                                    width:
-                                        (c.maxWidth - 12 * (columns - 1)) /
-                                        columns,
-                                    child: Container(
-                                      padding: const EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: Colors.white.withValues(
-                                          alpha: .04,
-                                        ),
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              '${f['label']}',
-                                              style: const TextStyle(
-                                                fontSize: 18,
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Flexible(
-                                            child: Text(
-                                              '${f['value'] ?? '—'} ${f['unit'] ?? ''}',
-                                              textDirection: TextDirection.ltr,
-                                              style: const TextStyle(
-                                                fontSize: 22,
-                                                color: Color(0xff60e0cd),
-                                              ),
-                                            ),
-                                          ),
+                            children: fields.map((item) {
+                              final f = item['field'] as Map<String, dynamic>,
+                                  choice = item['choice'] as Map?;
+                              return SizedBox(
+                                key: ValueKey(item['id']),
+                                width:
+                                    (c.maxWidth - 12 * (columns - 1)) / columns,
+                                child: choice != null
+                                    ? ModuleCommandButtons(
+                                        fields: [
+                                          {
+                                            ...f,
+                                            'choices': [choice],
+                                          },
                                         ],
+                                        enabled: service.isConnected,
+                                        send: (values) => service
+                                            .saveModuleValues(module, values),
+                                      )
+                                    : Container(
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: Colors.white.withValues(
+                                            alpha: .04,
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                '${f['label']}',
+                                                style: const TextStyle(
+                                                  fontSize: 18,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Flexible(
+                                              child: Text(
+                                                '${f['value'] ?? '—'} ${f['unit'] ?? ''}',
+                                                textDirection:
+                                                    TextDirection.ltr,
+                                                style: const TextStyle(
+                                                  fontSize: 22,
+                                                  color: Color(0xff60e0cd),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                )
-                                .toList(),
+                              );
+                            }).toList(),
                           );
                         },
                       ),
                       if (fields.isEmpty)
                         const Text('تعریف فیلدها را در پنل رزبری تکمیل کنید.'),
+                      ModuleHistory(database: service.database, module: module),
                     ],
                   );
                 },
@@ -120,7 +189,7 @@ class ServerModuleCards extends StatelessWidget {
 
   Future<void> edit(BuildContext context, Map<String, dynamic> module) async {
     final fields = ((module['ui'] as Map?)?['fields'] as List? ?? [])
-        .where((f) => f['editable'] == true)
+        .where((f) => f['editable'] == true && f['action'] != true)
         .toList();
     if (fields.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(

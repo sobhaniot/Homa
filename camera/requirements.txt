@@ -1,0 +1,5 @@
+# بسته‌های اختصاصی در vendor/python-packages نصب می‌شوند.
+cryptography>=3.4
+zxing-cpp==2.2.0
+Pillow==11.3.0
+paho-mqtt==2.1.0

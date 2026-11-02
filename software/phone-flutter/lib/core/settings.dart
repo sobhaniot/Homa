@@ -6,10 +6,11 @@ import 'package:flutter/services.dart';
 class Endpoint {
   final String host;
   final int port;
-  const Endpoint(this.host, this.port);
-  Map<String, dynamic> toJson() => {'host': host, 'port': port};
+  final bool tls;
+  const Endpoint(this.host, this.port, {this.tls = false});
+  Map<String, dynamic> toJson() => {'host': host, 'port': port, 'tls': tls};
   factory Endpoint.fromJson(Map<String, dynamic> j) =>
-      Endpoint(j['host'] as String, j['port'] as int);
+      Endpoint(j['host'] as String, j['port'] as int, tls: j['tls'] == true);
 }
 
 class ModuleProfile {
@@ -57,11 +58,52 @@ class ModuleProfile {
 class PhoneSettings {
   final Endpoint local, external;
   final String installation;
+  final DateTime? externalReceivedAt;
+  final bool externalEnabled, externalRequiresAuth;
   const PhoneSettings({
     this.local = const Endpoint('192.168.1.55', 1883),
     this.external = const Endpoint('test.mosquitto.org', 1883),
     this.installation = '64da274cb2a1',
+    this.externalReceivedAt,
+    this.externalEnabled = true,
+    this.externalRequiresAuth = false,
   });
+  bool get externalFromServer => externalReceivedAt != null;
+  PhoneSettings withServerBroker(Map<String, dynamic> data) {
+    if (data['version'] != 1 ||
+        data['tls'] is! bool ||
+        data['enabled'] is! bool ||
+        data['requires_auth'] is! bool) {
+      throw const FormatException('تعریف بروکر رزبری نامعتبر است');
+    }
+    final endpoint = Endpoint.fromJson(data);
+    final result = PhoneSettings(
+      local: local,
+      installation: installation,
+      external: endpoint,
+      externalReceivedAt: DateTime.now().toUtc(),
+      externalEnabled: data['enabled'],
+      externalRequiresAuth: data['requires_auth'],
+    );
+    if (result.validate() != null) {
+      throw const FormatException('آدرس بروکر رزبری نامعتبر است');
+    }
+    return result;
+  }
+
+  PhoneSettings withLocal(Endpoint endpoint, String house) => PhoneSettings(
+    local: endpoint,
+    installation: house,
+    external: external,
+    externalReceivedAt:
+        endpoint.host == local.host &&
+            endpoint.port == local.port &&
+            house == installation
+        ? externalReceivedAt
+        : null,
+    externalEnabled: externalEnabled,
+    externalRequiresAuth: externalRequiresAuth,
+  );
   String root(String id) => 'homa/$installation/modules/$id';
   String? validate() {
     for (final e in [local, external]) {
@@ -81,11 +123,20 @@ class PhoneSettings {
     'local': local.toJson(),
     'external': external.toJson(),
     'installation': installation,
+    'external_source': externalFromServer ? 'raspberry' : null,
+    'external_received_at': externalReceivedAt?.toIso8601String(),
+    'external_enabled': externalEnabled,
+    'external_requires_auth': externalRequiresAuth,
   };
   factory PhoneSettings.fromJson(Map<String, dynamic> j) => PhoneSettings(
     local: Endpoint.fromJson(j['local']),
     external: Endpoint.fromJson(j['external']),
     installation: j['installation'],
+    externalReceivedAt: j['external_source'] == 'raspberry'
+        ? DateTime.tryParse(j['external_received_at'] as String? ?? '')
+        : null,
+    externalEnabled: j['external_enabled'] != false,
+    externalRequiresAuth: j['external_requires_auth'] == true,
   );
 }
 

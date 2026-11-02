@@ -7,6 +7,7 @@ import 'package:mqtt_client/mqtt_client.dart';
 import 'package:mqtt_client/mqtt_server_client.dart';
 
 import 'settings.dart';
+import 'remote_control.dart';
 
 abstract class BrokerLink {
   Future<void> open(
@@ -34,6 +35,7 @@ class MqttLink implements BrokerLink {
         'homa-phone-${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(999999)}';
     final client = MqttServerClient.withPort(endpoint.host, id, endpoint.port)
       ..logging(on: false)
+      ..secure = endpoint.tls
       ..keepAlivePeriod = 20
       ..connectTimeoutPeriod = 4000
       ..autoReconnect = false;
@@ -85,8 +87,18 @@ class MqttLink implements BrokerLink {
 
   @override
   void send(String topic, String payload) {
+    // فرمان در قطع اتصال نگه داشته نمی‌شود تا بعداً ناخواسته اجرا نشود.
+    if (_closed ||
+        _client?.connectionStatus?.state != MqttConnectionState.connected) {
+      throw StateError('اتصال بروکر قطع است؛ فرمان ذخیره یا تکرار نشد');
+    }
     final builder = MqttClientPayloadBuilder()..addUTF8String(payload);
-    _client!.publishMessage(topic, MqttQos.atMostOnce, builder.payload!);
+    _client!.publishMessage(
+      topic,
+      MqttQos.atMostOnce,
+      builder.payload!,
+      retain: false,
+    );
   }
 
   @override
@@ -138,6 +150,7 @@ class PhoneController extends ChangeNotifier {
   bool catalogLoaded = false, settingsAllowed = false;
   final String clientId =
       'phone_${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(999999)}';
+  final RemoteControlClient remote = RemoteControlClient();
   final Map<String, Completer<Map<String, dynamic>>> _commands = {};
   String _pollSignature = '';
   PhoneController({
@@ -164,14 +177,18 @@ class PhoneController extends ChangeNotifier {
     } catch (_) {
       _update('خواندن تنظیمات ناموفق؛ تنظیمات پیش‌فرض استفاده شد');
     }
+    await remote.load(settings.installation);
     if (!_disposed) await reconnect();
   }
 
   Future<void> save(PhoneSettings value) async {
-    final error = value.validate();
+    // فرم گوشی فقط تنظیم اولیهٔ محلی را می‌نویسد؛ بروکر خارجی از رزبری است.
+    final next = settings.withLocal(value.local, value.installation);
+    final error = next.validate();
     if (error != null) throw FormatException(error);
-    await store.save(value);
-    settings = value;
+    await store.save(next);
+    settings = next;
+    await remote.load(settings.installation);
     samples.clear();
     await reconnect();
   }
@@ -201,6 +218,12 @@ class PhoneController extends ChangeNotifier {
     busy = true;
     for (final target in ['local', 'external']) {
       if (_disposed || generation != _generation) return;
+      if (target == 'external' &&
+          (!settings.externalFromServer ||
+              !settings.externalEnabled ||
+              settings.externalRequiresAuth)) {
+        continue;
+      }
       _update(
         target == 'local'
             ? 'در حال اتصال به بروکر داخلی…'
@@ -210,7 +233,13 @@ class PhoneController extends ChangeNotifier {
     }
     if (_disposed || generation != _generation) return;
     busy = false;
-    _update('آفلاین؛ تلاش مجدد خودکار');
+    _update(
+      !settings.externalFromServer
+          ? 'آفلاین؛ برای دریافت بروکر خارجی ابتدا در شبکهٔ خانه به رزبری وصل شوید'
+          : settings.externalRequiresAuth
+          ? 'بروکر خارجی نیازمند احراز هویت است؛ جفت‌سازی امن لازم است'
+          : 'آفلاین؛ تلاش مجدد خودکار',
+    );
     _retry = Timer(retryDelay, reconnect);
   }
 
@@ -224,10 +253,18 @@ class PhoneController extends ChangeNotifier {
           'homa/${settings.installation}/catalog/state',
           'homa/${settings.installation}/modules/+/state',
           'homa/${settings.installation}/clients/$clientId/result',
+          if (remote.ready)
+            'homa/${settings.installation}/secure/${remote.device}/response',
         ],
         (topic, raw) {
           if (_disposed || generation != _generation || _active != link) return;
           final root = 'homa/${settings.installation}';
+          if (route == 'external' &&
+              topic == '$root/secure/${remote.device}/response') {
+            unawaited(remote.receive(raw));
+            return;
+          }
+          if (route == 'external' && remote.ready) return;
           if (topic == '$root/catalog/state') {
             try {
               final data = jsonDecode(raw) as Map<String, dynamic>;
@@ -247,9 +284,21 @@ class PhoneController extends ChangeNotifier {
                 return;
               }
               modules = found;
+              // تعریف دریافتی از مسیر عمومی مجوز تغییر مقصد اتصال را ندارد.
+              if (route == 'local' && data['external_broker'] is Map) {
+                settings = settings.withServerBroker(
+                  Map<String, dynamic>.from(data['external_broker'] as Map),
+                );
+                unawaited(
+                  store.save(settings).catchError((Object _) {
+                    _update('ذخیرهٔ بروکر دریافتی ناموفق بود');
+                  }),
+                );
+              }
               catalogLoaded = true;
               settingsAllowed =
-                  data['settings_allowed'] == true && route == 'local';
+                  (data['settings_allowed'] == true && route == 'local') ||
+                  (route == 'external' && remote.ready);
               for (final entry in entries) {
                 final latest = entry['latest'];
                 if (latest is Map) {
@@ -338,6 +387,10 @@ class PhoneController extends ChangeNotifier {
   }
 
   void request(ModuleProfile module) {
+    if (route == 'external' && remote.ready) {
+      requestCatalog();
+      return;
+    }
     try {
       _active?.send('${settings.root(module.id)}/request', '{"type":"Info"}');
     } catch (_) {
@@ -376,7 +429,62 @@ class PhoneController extends ChangeNotifier {
     }
   }
 
-  void requestCatalog() {
+  bool _secureCatalogBusy = false;
+  Future<void> requestCatalog() async {
+    if (route == 'external' && remote.ready) {
+      if (_secureCatalogBusy) return;
+      _secureCatalogBusy = true;
+      final link = _active, generation = _generation;
+      try {
+        final data = await remote.command('', {}, (packet) {
+          if (_active != link ||
+              _generation != generation ||
+              route != 'external') {
+            throw StateError('ارتباط عوض شد');
+          }
+          link!.send('homa/${settings.installation}/secure/request', packet);
+        }, catalog: true);
+        if (_active != link || _generation != generation || route != 'external') {
+          return;
+        }
+        if (data['installation'] != settings.installation ||
+            data['version'] != 1) {
+          throw const FormatException('کاتالوگ نامعتبر');
+        }
+        final entries = (data['modules'] as List).cast<Map<String, dynamic>>();
+        final found = entries.map(ModuleProfile.fromCatalog).toList();
+        if (found.any(
+          (m) =>
+              m.refreshSeconds < 5 ||
+              m.refreshSeconds > 86400 ||
+              !RegExp(r'^[a-z0-9_-]{1,40}$').hasMatch(m.id),
+        )) {
+          throw const FormatException('کاتالوگ نامعتبر');
+        }
+        modules = found;
+        catalogLoaded = true;
+        settingsAllowed = true;
+        for (final entry in entries) {
+          final latest = entry['latest'];
+          if (latest is Map) {
+            _acceptSample(
+              entry['id'],
+              jsonEncode({
+                'received_at': latest['ts'],
+                'payload': latest['payload'],
+              }),
+            );
+          }
+        }
+        _scheduleModules();
+        _update('کاتالوگ امن دریافت شد');
+      } catch (_) {
+        _update('دریافت امن ناموفق');
+      } finally {
+        _secureCatalogBusy = false;
+      }
+      return;
+    }
     try {
       _active?.send(
         'homa/${settings.installation}/catalog/request',
@@ -391,8 +499,21 @@ class PhoneController extends ChangeNotifier {
     ModuleProfile module,
     Map<String, dynamic> values,
   ) async {
-    if (!connected || route != 'local' || !settingsAllowed) {
-      throw StateError('تغییر تنظیمات فقط با اتصال داخلی مجاز است');
+    if (!connected || !settingsAllowed) {
+      throw StateError('ارتباط مجاز برای ارسال برقرار نیست');
+    }
+    if (route == 'external') {
+      final link = _active, gen = _generation;
+      return remote.command(
+        module.id,
+        {'schema_revision': module.revision, 'confirm': true, 'values': values},
+        (packet) {
+          if (_active != link || _generation != gen || route != 'external') {
+            throw StateError('ارتباط قطع شد؛ فرمان تکرار نشد');
+          }
+          link!.send('homa/${settings.installation}/secure/request', packet);
+        },
+      );
     }
     final requestId =
         'cmd_${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(999999)}';

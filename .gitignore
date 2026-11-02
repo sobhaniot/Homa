@@ -16,6 +16,11 @@
 *.pfx
 *.jks
 *.keystore
+google-services.json
+firebase-service-account*.json
+*-firebase-adminsdk-*.json
+*.service-account.json
+control-pairing*.json
 local.properties
 key.properties
 
@@ -31,6 +36,7 @@ build-*/
 .pio/
 node_modules/
 __pycache__/
+**/test/failures/
 *.pyc
 *.log
 *.apk

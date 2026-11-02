@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:homa_control/core/mqtt/legacy_mqtt_service.dart';
+import 'package:homa_control/core/raspberry_service.dart';
 import 'package:homa_control/core/storage/telemetry_database.dart';
 import 'package:homa_control/app/homa_app.dart';
 import 'package:homa_control/modules/refrigerator/refrigerator_snapshot.dart';
@@ -20,6 +21,33 @@ void main() {
     expect(snapshot.value('TempOut', suffix: ' °C'), '22 °C');
     expect(snapshot.number('Hyster'), 1.5);
     expect(snapshot.value('Missing'), '—');
+  });
+
+  testWidgets('بروکر خارجی رزبری فقط نمایشی است و ورودی ویرایشی ندارد', (
+    tester,
+  ) async {
+    final service = RaspberryService(
+      database: TelemetryDatabase(path: inMemoryDatabasePath),
+    );
+    service.externalBroker = {
+      'host': 'broker.emqx.io',
+      'port': 8883,
+      'tls': true,
+      'enabled': true,
+      'requires_auth': false,
+    };
+    service.externalBrokerReceivedAt = DateTime.utc(2026, 10, 30);
+    await tester.pumpWidget(HomaApp(mqttService: service));
+    await tester.pumpAndSettle();
+    expect(find.text('بروکر خارجی · مدیریت از رزبری'), findsOneWidget);
+    expect(find.text('broker.emqx.io:8883 · TLS'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is TextField && w.controller?.text == 'broker.emqx.io',
+      ),
+      findsNothing,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('پیام JSON غیرشیء رد می‌شود', () {

@@ -14,6 +14,41 @@ def module(**extra):
     return validate_module(data)
 
 class SchemaTests(unittest.TestCase):
+    def test_secure_command_uses_local_publish_not_collector_queue(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app=Application(folder,'test-password','')
+            try:
+                m=app.store.save_module(dict(id='secure-test',name='آزمون',route='local',request_topic='secure-test/info',response_topic='secure-test/result',protocol='legacy_lights_v1',polling=False))
+                published=[]
+                class Info:
+                    def wait_for_publish(self,timeout):pass
+                    def is_published(self):return True
+                app.collector.publish=lambda route,ident,topic,payload:published.append((route,topic,json.loads(payload))) or Info()
+                data=dict(confirm=True,schema_revision=module_ui(m,None)['revision'],values={'LampCommand':1})
+                result=app.collector.apply_values(m['id'],data,direct=True)
+                self.assertEqual(result['queued'],False);self.assertTrue(result['sent'])
+                self.assertEqual(published,[('local','secure-test/info',dict(type='CMD',Lamp=1))])
+                self.assertFalse(app.collector.jobs)
+                data['schema_revision']='stale'
+                with self.assertRaises(ValueError):app.collector.apply_values(m['id'],data,direct=True)
+                self.assertEqual(len(published),1)
+            finally:app.store.db.close()
+    def test_external_broker_is_central_and_local_catalog_never_leaks_credentials(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app=Application(folder,'test-password','')
+            try:
+                app.store.set_setting('external',dict(enabled=True,host='broker.emqx.io',port=8883,tls=True,username='private-user',password='private-password',client_id='test-server'))
+                central=app.collector.catalog('local')['external_broker']
+                self.assertEqual(central,dict(version=1,host='broker.emqx.io',port=8883,tls=True,enabled=True,requires_auth=True))
+                self.assertNotIn('external_broker',app.collector.catalog('external'))
+                self.assertNotIn('private-password',json.dumps(central))
+            finally:app.store.db.close()
+    def test_columns_one_to_five(self):
+        for count in range(1, 6):
+            self.assertEqual(module_ui(module(columns=count), None)['columns'], count)
+        for count in [0, 6]:
+            with self.assertRaises(ValueError): module(columns=count)
+
     def test_inference_does_not_grant_write(self):
         m=module();ui=module_ui(m,dict(payload=json.dumps(dict(temperature=3.5,IP='192.168.1.11',enabled=True,serial='0012',nested={}))))
         fields={f['key']:f for f in ui['fields']}

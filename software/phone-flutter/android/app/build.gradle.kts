@@ -48,3 +48,17 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
+    implementation("com.google.firebase:firebase-messaging")
+}
+
+// تنظیمات عمومی Firebase از فایل شخصی کاربر وارد assets می‌شود؛ کلید سرور هرگز اینجا نیست.
+val firebaseAssets = layout.buildDirectory.dir("generated/homaFirebaseAssets")
+val copyHomaFirebase by tasks.registering(Copy::class) {
+    from(layout.projectDirectory.file("google-services.json"))
+    into(firebaseAssets)
+}
+android.sourceSets.getByName("main").assets.srcDir(firebaseAssets)
+tasks.named("preBuild").configure { dependsOn(copyHomaFirebase) }

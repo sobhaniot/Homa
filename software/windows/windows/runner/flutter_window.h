@@ -23,6 +23,16 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  // تنظیمات پنجره و آیکون کنار ساعت، مستقل از داده‌های ماژول‌ها هستند.
+  void SavePlacement();
+  void RestorePlacement();
+  bool AddTrayIcon();
+  void ShowFromTray();
+  void EnableStartup();
+  bool tray_added_ = false;
+  HWND tray_window_ = nullptr;
+  UINT taskbar_created_ = 0;
+  int initial_show_ = SW_SHOWNORMAL;
   // The project to run.
   flutter::DartProject project_;
 

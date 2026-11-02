@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'core/connection.dart';
 import 'core/settings.dart';
 import 'ui.dart';
+import 'module_command_buttons.dart';
+import 'module_layout.dart';
+import 'core/local_layout.dart';
 
 String numericLatin(String value) {
   const fa = '۰۱۲۳۴۵۶۷۸۹', ar = '٠١٢٣٤٥٦٧٨٩';
@@ -12,10 +15,58 @@ String numericLatin(String value) {
   return value.replaceAll('٫', '.').replaceAll('−', '-').trim();
 }
 
-class ModuleDetails extends StatelessWidget {
+class ModuleDetails extends StatefulWidget {
   final String id;
   final PhoneController controller;
-  const ModuleDetails({super.key, required this.id, required this.controller});
+  final LocalLayout? layoutStore;
+  const ModuleDetails({
+    super.key,
+    required this.id,
+    required this.controller,
+    this.layoutStore,
+  });
+  @override
+  State<ModuleDetails> createState() => _ModuleDetailsState();
+}
+
+class _ModuleDetailsState extends State<ModuleDetails> {
+  String get id => widget.id;
+  PhoneController get controller => widget.controller;
+  late final store = widget.layoutStore ?? LocalLayout();
+  Map<String, dynamic> layout = {};
+  String get storageId => '${controller.settings.installation}:$id';
+  @override
+  void initState() {
+    super.initState();
+    store
+        .load()
+        .then((saved) {
+          if (mounted) {
+            setState(
+              () => layout = Map<String, dynamic>.from(
+                saved[storageId] as Map? ?? {},
+              ),
+            );
+          }
+        })
+        .catchError((Object _) {});
+  }
+
+  Future<void> configureLayout(ModuleProfile module) async {
+    final changed = await editModuleLayout(context, module, layout);
+    if (changed == null || !mounted) return;
+    try {
+      await store.save({'id': storageId, ...changed});
+      if (mounted) setState(() => layout = changed);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('ذخیرهٔ چیدمان ناموفق بود')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: controller,
@@ -28,11 +79,16 @@ class ModuleDetails extends StatelessWidget {
         );
       }
       final module = found.first, sample = controller.samples[id];
-      final fields = module.fields.where((f) => f['visible'] == true).toList();
+      final items = moduleItems(module, layout);
       return Scaffold(
         appBar: AppBar(
           title: Text(module.title),
           actions: [
+            IconButton(
+              tooltip: 'چیدمان',
+              onPressed: () => configureLayout(module),
+              icon: const Icon(Icons.dashboard_customize_outlined),
+            ),
             IconButton(
               tooltip: 'تنظیمات دستگاه',
               onPressed: () => showModuleSettings(context, controller, module),
@@ -63,44 +119,63 @@ class ModuleDetails extends StatelessWidget {
                   const SizedBox(height: 20),
                   LayoutBuilder(
                     builder: (context, c) {
-                      final columns = c.maxWidth < 280
-                          ? 1
-                          : module.columns.clamp(1, 2);
+                      final columns = (layout['field_columns'] as int? ?? 2)
+                          .clamp(1, 5)
+                          .clamp(1, (c.maxWidth / 140).floor().clamp(1, 5));
                       return Wrap(
                         spacing: 12,
                         runSpacing: 12,
-                        children: fields.map((f) {
+                        children: items.map((item) {
+                          final f = item['field'] as Map<String, dynamic>,
+                              choice = item['choice'] as Map?;
                           final value = sample?.values[f['key']] ?? f['value'];
                           return SizedBox(
+                            key: ValueKey(item['id']),
                             width: (c.maxWidth - 12 * (columns - 1)) / columns,
-                            child: Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: .04),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      '${f['label']}',
-                                      style: const TextStyle(fontSize: 18),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      '${value is bool ? (value ? 'روشن' : 'خاموش') : value ?? '—'} ${f['unit'] ?? ''}',
-                                      textDirection: TextDirection.ltr,
-                                      style: const TextStyle(
-                                        fontSize: 22,
-                                        color: mint,
+                            child: choice != null
+                                ? ModuleCommandButtons(
+                                    fields: [
+                                      {
+                                        ...f,
+                                        'choices': [choice],
+                                      },
+                                    ],
+                                    enabled: controller.settingsAllowed,
+                                    send: (values) =>
+                                        controller.saveValues(module, values),
+                                  )
+                                : Container(
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(
+                                        alpha: .04,
                                       ),
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '${f['label']}',
+                                            style: const TextStyle(
+                                              fontSize: 18,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            '${value is bool ? (value ? 'روشن' : 'خاموش') : value ?? '—'} ${f['unit'] ?? ''}',
+                                            textDirection: TextDirection.ltr,
+                                            style: const TextStyle(
+                                              fontSize: 22,
+                                              color: mint,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
                           );
                         }).toList(),
                       );
@@ -120,11 +195,6 @@ class ModuleDetails extends StatelessWidget {
                     icon: const Icon(Icons.tune),
                     label: const Text('تنظیمات دستگاه'),
                   ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'فیلدها، ترتیب و نوع ورودی توسط رزبری تعریف شده‌اند.',
-                    style: TextStyle(color: Colors.white54),
-                  ),
                 ],
               ),
             ),
@@ -141,7 +211,7 @@ Future<void> showModuleSettings(
   ModuleProfile module,
 ) async {
   final definitions = module.fields
-      .where((f) => f['editable'] == true)
+      .where((f) => f['editable'] == true && f['action'] != true)
       .toList();
   if (definitions.isEmpty) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -157,7 +227,7 @@ Future<void> showModuleSettings(
   for (final f in definitions) {
     final key = f['key'] as String;
     final value = controller.samples[module.id]?.values[key] ?? f['value'];
-    initial[key] = f['type']=='boolean' ? value==true : value;
+    initial[key] = f['type'] == 'boolean' ? value == true : value;
     if (f['type'] == 'boolean') {
       flags[key] = value == true;
     } else {
@@ -177,11 +247,6 @@ Future<void> showModuleSettings(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (controller.route != 'local')
-                  const Text(
-                    'ارسال تنظیمات از بروکر عمومی غیرفعال است؛ به شبکهٔ خانه وصل شوید.',
-                    style: TextStyle(color: Colors.amber),
-                  ),
                 for (final f in definitions)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
@@ -219,10 +284,6 @@ Future<void> showModuleSettings(
                   ),
                 if (error != null)
                   Text(error!, style: const TextStyle(color: Colors.amber)),
-                const Text(
-                  'با ارسال، تنظیم واقعی دستگاه تغییر می‌کند. پاسخ سرور فقط پذیرش در صف است، نه تأیید دستگاه.',
-                  style: TextStyle(color: Colors.white60, fontSize: 12),
-                ),
               ],
             ),
           ),
@@ -233,10 +294,7 @@ Future<void> showModuleSettings(
             child: const Text('انصراف'),
           ),
           FilledButton(
-            onPressed:
-                busy ||
-                    controller.route != 'local' ||
-                    !controller.settingsAllowed
+            onPressed: busy || !controller.settingsAllowed
                 ? null
                 : () async {
                     final values = <String, dynamic>{};
