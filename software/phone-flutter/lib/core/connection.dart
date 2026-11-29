@@ -8,6 +8,7 @@ import 'package:mqtt_client/mqtt_server_client.dart';
 
 import 'settings.dart';
 import 'remote_control.dart';
+import 'push_client.dart';
 
 abstract class BrokerLink {
   Future<void> open(
@@ -430,6 +431,30 @@ class PhoneController extends ChangeNotifier {
   }
 
   bool _secureCatalogBusy = false;
+  Future<List<Map<String, dynamic>>> powerHistory() async {
+    final Map<String, dynamic> result;
+    if (route == 'external') {
+      final link = _active, generation = _generation;
+      result = await remote.command('', {}, (packet) {
+        if (_active != link ||
+            _generation != generation ||
+            route != 'external') {
+          throw StateError('ارتباط عوض شد');
+        }
+        link!.send('homa/${settings.installation}/secure/request', packet);
+      }, powerHistory: true);
+    } else {
+      result = await PushClient.alertRequest(
+        settings.local.host,
+        settings.installation,
+        'power-history',
+      );
+    }
+    return (result['events'] as List)
+        .map((row) => Map<String, dynamic>.from(row as Map))
+        .toList();
+  }
+
   Future<void> requestCatalog() async {
     if (route == 'external' && remote.ready) {
       if (_secureCatalogBusy) return;
@@ -444,7 +469,9 @@ class PhoneController extends ChangeNotifier {
           }
           link!.send('homa/${settings.installation}/secure/request', packet);
         }, catalog: true);
-        if (_active != link || _generation != generation || route != 'external') {
+        if (_active != link ||
+            _generation != generation ||
+            route != 'external') {
           return;
         }
         if (data['installation'] != settings.installation ||

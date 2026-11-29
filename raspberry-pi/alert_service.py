@@ -219,7 +219,8 @@ class AlertService:
             row = self.store.db.execute('SELECT * FROM alert_history WHERE push_needed=1 AND push_queued=0 ORDER BY id LIMIT 1').fetchone()
         if not row:
             return
-        if self.clock()-row['ts'] > 900:
+        lifetime = 86400 if row['module_id'] == 'system-power' else 900
+        if self.clock()-row['ts'] > lifetime:
             with self.store.lock:
                 self.store.db.execute('UPDATE alert_history SET push_queued=1 WHERE id=?', (row['id'],)); self.store.db.commit()
             return
@@ -228,8 +229,12 @@ class AlertService:
         sender = self.push()
         if not sender.sender.configured:
             return
+        body = 'ماژول: '+row['module_id']+' · مقدار: '+str(data['value'])
+        if row['module_id'] == 'system-power':
+            duration = data.get('duration_seconds')
+            body = 'رزبری دوباره روشن شد؛ خاموشی احتمالی: '+(str(duration)+' ثانیه (تقریبی)' if duration is not None else 'مدت نامشخص')+'؛ علت قطع برق قطعی نیست.'
         sender.enqueue(dict(id='alert_'+str(row['id'])+'_'+data['event_id'], module_id=row['module_id'],
-            title=(prefix+' · '+data['name'])[:150], body='ماژول: '+row['module_id']+' · مقدار: '+str(data['value'])), ttl=max(1,int(900-(self.clock()-row['ts']))))
+            title=(prefix+' · '+data['name'])[:150], body=body), ttl=max(1,int(lifetime-(self.clock()-row['ts']))))
         with self.store.lock:
             self.store.db.execute('UPDATE alert_history SET push_queued=1 WHERE id=?', (row['id'],)); self.store.db.commit()
 

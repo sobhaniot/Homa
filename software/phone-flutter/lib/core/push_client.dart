@@ -29,6 +29,7 @@ Uri pushEndpoint(String base, String action) {
     'status',
     'alerts',
     'alert-history',
+    'power-history',
     'ack',
   ].contains(action)) {
     throw const FormatException('عملیات نامعتبر');

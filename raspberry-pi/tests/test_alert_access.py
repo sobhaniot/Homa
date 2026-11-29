@@ -48,6 +48,12 @@ class AlertAccessTests(unittest.TestCase):
         self.assertIsNone(event['resolved'])
         self.assertEqual([r['kind'] for r in self.request('/api/push/alert-history')[1]['events']], ['acknowledged', 'raised'])
 
+    def test_power_history_requires_registered_phone_and_tls(self):
+        self.assertEqual(self.request('/api/push/power-history'), (200, dict(events=[])))
+        with self.assertRaises(ValueError):
+            self.request('/api/push/power-history', dict(self.device, device_secret='c'*64))
+        self.assertEqual(self.request('/api/push/power-history', tls=False)[0], 403)
+
     def test_forged_disabled_or_wrong_house_cannot_ack(self):
         for data in (dict(self.device, device_secret='c'*64), dict(self.device, installation='wrong-house')):
             with self.assertRaises(ValueError):

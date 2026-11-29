@@ -18,9 +18,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
 class RemoteControl:
-    def __init__(self, directory, installation, apply, clock=time.time, catalog=None):
+    def __init__(self, directory, installation, apply, clock=time.time, catalog=None, power_history=None):
         self.installation,self.apply,self.clock=installation,apply,clock
         self.catalog=catalog or (lambda:dict(modules=[]))
+        self.power_history=power_history or (lambda:dict(events=[]))
         self.lock=threading.RLock()
         target=Path(directory)/'remote-control.sqlite3'
         self.db=sqlite3.connect(target,check_same_thread=False)
@@ -70,7 +71,7 @@ class RemoteControl:
             rid=data['rid'];stamp=data['ts']
             if not isinstance(rid,str) or not re.fullmatch('[a-f0-9]{32}',rid):return None
             if isinstance(stamp,bool) or not isinstance(stamp,(int,float)) or not math.isfinite(stamp) or abs(self.clock()-stamp)>30:return None
-            if data.get('installation')!=self.installation or data.get('op') not in ('settings','probe','catalog'):return None
+            if data.get('installation')!=self.installation or data.get('op') not in ('settings','probe','catalog','power_history'):return None
         except Exception:return None
         with self.lock:
             # پیش از فرمان، مصرف شناسه روی دیسک قطعی است؛ پس از قطع برق خودکار تکرار نمی‌شود.
@@ -85,6 +86,7 @@ class RemoteControl:
             try:
                 if data['op']=='probe':result=dict(ok=True)
                 elif data['op']=='catalog':result=self.catalog()
+                elif data['op']=='power_history':result=self.power_history()
                 else:
                     module=data.get('module')
                     if not isinstance(module,str) or not re.fullmatch('[a-z0-9_-]{1,40}',module):raise ValueError('Invalid module')

@@ -46,6 +46,12 @@ class RemoteTests(unittest.TestCase):
     def test_rate_limit(self):
         for n in range(11):self.remote.handle(self.packet(rid=format(n,'032x')))
         self.assertEqual(len(self.calls),10)
+    def test_power_history_is_encrypted_read_only_and_authenticated(self):
+        self.remote.power_history=lambda:dict(events=[dict(name='power-test', duration_seconds=60)])
+        device, reply=self.remote.handle(self.packet(op='power_history'))
+        self.assertEqual(device,self.device)
+        self.assertNotIn('power-test',reply)
+        self.assertEqual(self.calls,[])
     def test_schema_rejection_is_consumed_without_replay(self):
         def reject(*_):raise ValueError('schema revision mismatch')
         self.remote.apply=reject;packet=self.packet();self.assertIsNotNone(self.remote.handle(packet));self.assertIsNone(self.remote.handle(packet))

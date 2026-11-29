@@ -86,6 +86,17 @@ class RaspberryService extends LegacyMqttService {
         .toList();
   }
 
+  Future<List<Map<String, dynamic>>> powerHistory() async {
+    // لیست از آرشیو پایدار رایانه خوانده می‌شود؛ آفلاین هم قابل مشاهده است.
+    return (await database.readAlerts(moduleId: 'system-power', limit: 500))
+        .map(
+          (row) => Map<String, dynamic>.from(
+            jsonDecode(row['payload'] as String) as Map,
+          ),
+        )
+        .toList();
+  }
+
   Future<void> acknowledgeAlert(String event) async {
     if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(event)) {
       throw const FormatException('شناسهٔ هشدار نامعتبر است');

@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 import paho.mqtt.client as mqtt
 from push_service import PushService
 from alert_service import AlertService
+from power_service import PowerService
 
 ROOT = Path(__file__).parent
 MAX_PAYLOAD = 16384
@@ -718,9 +719,17 @@ class Application:
         self.collector = Collector(self.store, mqtt_password)
         self._push = None
         self._alerts = None
+        self._power = None
         self._remote_control = None
         self.collector.remote_control = lambda: self.remote_control
         self.collector.alert_sample = lambda module, row: self.alerts.evaluate(module, row)
+
+    @property
+    def power(self):
+        with self.store.lock:
+            if self._power is None:
+                self._power = PowerService(self.store, self.alerts)
+            return self._power
 
     @property
     def alerts(self):
@@ -734,7 +743,7 @@ class Application:
         with self.store.lock:
             if self._remote_control is None:
                 from remote_control import RemoteControl
-                self._remote_control=RemoteControl(self.directory,self.store.setting('installation'),lambda ident,data:self.collector.apply_values(ident,data,direct=True),catalog=lambda:self.collector.catalog('local'))
+                self._remote_control=RemoteControl(self.directory,self.store.setting('installation'),lambda ident,data:self.collector.apply_values(ident,data,direct=True),catalog=lambda:self.collector.catalog('local'),power_history=lambda:dict(events=self.power.history()))
             return self._remote_control
 
     @property
@@ -897,7 +906,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, self.app.push.unregister(data))
                 if path == '/api/push/test':
                     return self.reply(202, self.app.push.test(data))
-                if path in ('/api/push/alerts', '/api/push/alert-history', '/api/push/ack'):
+                if path in ('/api/push/alerts', '/api/push/alert-history', '/api/push/power-history', '/api/push/ack'):
                     with self.app.push.lock:
                         self.app.push.verify_device(data)
                     if path.endswith('/ack'):
@@ -907,8 +916,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(200, self.app.alerts.acknowledge(ident))
                     if path.endswith('/alert-history'):
                         return self.reply(200, dict(events=self.app.alerts.recent_history()))
+                    if path.endswith('/power-history'):
+                        return self.reply(200, dict(events=self.app.power.history()))
                     return self.reply(200, dict(events=self.app.alerts.events()))
             return self.reply(404, dict(error='مسیر اعلان پیدا نشد'))
+        if self.command == 'GET' and path == '/api/power/history':
+            return self.reply(200, dict(events=self.app.power.history()))
         alert_match = re.fullmatch('/api/modules/([a-z0-9_-]{1,40})/alerts', path)
         if alert_match:
             module = next((m for m in self.app.store.modules() if m['id'] == alert_match[1]), None)
@@ -1139,10 +1152,12 @@ def main():
     app.collector.thread.start()
     app.push.thread.start()
     app.alerts.thread.start()
+    app.power.thread.start()
     def shutdown(signum, frame):
         app.collector.stop.set()
         app.push.stop.set()
         app.alerts.stop.set()
+        app.power.stop.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
         if tls_server:
             threading.Thread(target=tls_server.shutdown, daemon=True).start()
@@ -1153,6 +1168,8 @@ def main():
     app.collector.thread.join(timeout=5)
     app.push.thread.join(timeout=12)
     app.alerts.thread.join(timeout=5)
+    app.power.thread.join(timeout=5)
+    app.power.close()
     server.server_close()
     if tls_server:
         tls_server.server_close()

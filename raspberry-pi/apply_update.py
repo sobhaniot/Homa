@@ -22,10 +22,15 @@ def main():
     for relative in expected:
         if not (source/relative).is_file():
             raise SystemExit('Missing file: '+relative)
+    expected.append('power_service.py')
+    if not (source/'power_service.py').is_file():
+        raise SystemExit('Missing power_service.py')
     os.umask(0o077)
     backup=Path('/var/backups/homa')/('ui-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
     backup.mkdir(parents=True,mode=0o700)
     shutil.copy2(destination/'server.py',backup/'server.py')
+    if (destination/'power_service.py').exists():
+        shutil.copy2(destination/'power_service.py',backup/'power_service.py')
     if (destination/'push_service.py').exists():
         shutil.copy2(destination/'push_service.py',backup/'push_service.py')
     if (destination/'alert_service.py').exists():
@@ -55,6 +60,8 @@ def main():
         with urllib.request.urlopen('http://127.0.0.1:8080/calendar.js',timeout=3) as response:
             assert response.status==200
     except Exception:
+        if (backup/'power_service.py').exists():
+            shutil.copy2(backup/'power_service.py',destination/'power_service.py')
         shutil.copy2(backup/'server.py',destination/'server.py')
         if (backup/'push_service.py').exists():
             shutil.copy2(backup/'push_service.py',destination/'push_service.py')

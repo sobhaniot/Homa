@@ -73,7 +73,8 @@ class RemoteControlClient {
   }
 
   Future<void> receive(String raw) async {
-    if (!ready || raw.length > 262144) return;
+    // تاریخچهٔ حداکثر ۵۰۰ رخداد ممکن است از کاتالوگ بزرگ‌تر باشد؛ همچنان سقف دارد.
+    if (!ready || raw.length > 1048576) return;
     try {
       final envelope = jsonDecode(raw) as Map;
       if (envelope['v'] != 1 || envelope['device'] != device) return;
@@ -113,6 +114,7 @@ class RemoteControlClient {
     void Function(String) send, {
     bool probe = false,
     bool catalog = false,
+    bool powerHistory = false,
   }) async {
     if (!ready) throw StateError('کنترل خارجی جفت نشده است');
     final rid = identity(), pending = Completer<Map<String, dynamic>>();
@@ -126,6 +128,8 @@ class RemoteControlClient {
             ? 'probe'
             : catalog
             ? 'catalog'
+            : powerHistory
+            ? 'power_history'
             : 'settings',
         'module': module,
         'data': data,

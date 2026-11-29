@@ -7,6 +7,7 @@ import 'mosaic_board.dart';
 import 'core/local_layout.dart';
 import 'push_settings.dart';
 import 'alerts_page.dart';
+import 'power_history_page.dart';
 import 'core/push_client.dart';
 
 import 'package:flutter/material.dart';
@@ -154,6 +155,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         style: TextStyle(
                           fontSize: 30,
                           fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'خاموشی‌های احتمالی',
+                      icon: const Icon(Icons.power_settings_new),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              PowerHistoryPage(load: controller.powerHistory),
                         ),
                       ),
                     ),

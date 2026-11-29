@@ -17,6 +17,7 @@ import '../core/storage/telemetry_database.dart';
 import '../modules/refrigerator/refrigerator_snapshot.dart';
 import '../modules/server_module_cards.dart';
 import '../ui/glass_card.dart';
+import '../power_history_page.dart';
 import '../ui/mosaic_board.dart';
 
 class HomaApp extends StatelessWidget {
@@ -637,6 +638,20 @@ class _DashboardPageState extends State<DashboardPage> {
                           ),
                     icon: const Icon(Icons.notifications_outlined),
                     label: const Text('هشدارها و تاریخچه'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _mqtt is! RaspberryService
+                        ? null
+                        : () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => PowerHistoryPage(
+                                load: _mqtt.powerHistory,
+                                source: 'آرشیو محلی ویندوز',
+                              ),
+                            ),
+                          ),
+                    icon: const Icon(Icons.power_settings_new),
+                    label: const Text('خاموشی‌های احتمالی'),
                   ),
                 ],
               ),
