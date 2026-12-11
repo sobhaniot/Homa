@@ -8,6 +8,14 @@ class Endpoint {
   final int port;
   final bool tls;
   const Endpoint(this.host, this.port, {this.tls = false});
+  // نام نمایشی فقط برای خوانایی است؛ مقصد همچنان از رزبری دریافت می‌شود.
+  String get providerName =>
+      const {
+        'test.mosquitto.org': 'Mosquitto',
+        'broker.emqx.io': 'EMQX',
+        'broker.hivemq.com': 'HiveMQ',
+      }[host.toLowerCase()] ??
+      'دلخواه';
   Map<String, dynamic> toJson() => {'host': host, 'port': port, 'tls': tls};
   factory Endpoint.fromJson(Map<String, dynamic> j) =>
       Endpoint(j['host'] as String, j['port'] as int, tls: j['tls'] == true);

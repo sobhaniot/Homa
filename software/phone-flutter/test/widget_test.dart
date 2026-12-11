@@ -9,6 +9,30 @@ import 'package:homa_mobile/module_details.dart';
 import 'connection_test.dart' show MemoryStore, catalog;
 
 void main() {
+  testWidgets('HiveMQ دریافت‌شده از رزبری با TLS نمایش داده می‌شود', (
+    tester,
+  ) async {
+    final c = PhoneController(store: MemoryStore());
+    addTearDown(c.dispose);
+    c.settings = c.settings.withServerBroker({
+      'version': 1,
+      'host': 'broker.hivemq.com',
+      'port': 8883,
+      'tls': true,
+      'enabled': true,
+      'requires_auth': false,
+    });
+    await tester.pumpWidget(HomaApp(controller: c, autoStart: false));
+    await tester.tap(find.text('تنظیمات'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('HiveMQ: broker.hivemq.com:8883 · TLS'),
+      findsOneWidget,
+    );
+    expect(c.settings.externalFromServer, true);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('home lists modules; tap opens details and typed settings', (
     tester,
   ) async {

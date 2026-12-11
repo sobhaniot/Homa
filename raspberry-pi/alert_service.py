@@ -10,6 +10,20 @@ import uuid
 LEVELS = {'info': 'اطلاع', 'warning': 'هشدار', 'critical': 'بحرانی'}
 
 
+def power_duration(value):
+    """فقط متن اعلان خواناتر می‌شود؛ مقدار ثانیهٔ ذخیره‌شده دست‌نخورده است."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return 'مدت نامشخص'
+    seconds = round(value)
+    parts = []
+    for divisor, label in ((86400, 'روز'), (3600, 'ساعت'), (60, 'دقیقه'), (1, 'ثانیه')):
+        amount, seconds = divmod(seconds, divisor)
+        if amount:
+            parts.append(str(amount)+' '+label)
+    text = ' و '.join(parts) if parts else '۰ ثانیه'
+    return text.translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))+' (تقریبی)'
+
+
 def number(value, low=-1e9, high=1e9):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
         raise ValueError('مقدار عددی هشدار نامعتبر است')
@@ -232,7 +246,7 @@ class AlertService:
         body = 'ماژول: '+row['module_id']+' · مقدار: '+str(data['value'])
         if row['module_id'] == 'system-power':
             duration = data.get('duration_seconds')
-            body = 'رزبری دوباره روشن شد؛ خاموشی احتمالی: '+(str(duration)+' ثانیه (تقریبی)' if duration is not None else 'مدت نامشخص')+'؛ علت قطع برق قطعی نیست.'
+            body = 'رزبری دوباره روشن شد؛ خاموشی احتمالی: '+power_duration(duration)+'؛ علت قطع برق قطعی نیست.'
         sender.enqueue(dict(id='alert_'+str(row['id'])+'_'+data['event_id'], module_id=row['module_id'],
             title=(prefix+' · '+data['name'])[:150], body=body), ttl=max(1,int(lifetime-(self.clock()-row['ts']))))
         with self.store.lock:

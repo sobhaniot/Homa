@@ -392,7 +392,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         const SizedBox(height: 12),
         Text(
           controller.settings.externalFromServer
-              ? 'بروکر خارجی رزبری: ${controller.settings.external.host}:${controller.settings.external.port} · ${controller.settings.external.tls ? 'TLS' : 'بدون TLS'}'
+              ? 'بروکر خارجی رزبری · ${controller.settings.external.providerName}: ${controller.settings.external.host}:${controller.settings.external.port} · ${controller.settings.external.tls ? 'TLS' : 'بدون TLS'}'
               : 'بروکر خارجی: هنوز از رزبری دریافت نشده',
         ),
         const SizedBox(height: 8),

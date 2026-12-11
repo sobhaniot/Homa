@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homa_control/core/storage/telemetry_database.dart';
 import 'package:homa_control/modules/module_history.dart';
@@ -26,6 +30,65 @@ class _HistoryDb extends TelemetryDatabase {
 }
 
 void main() {
+  testWidgets('راهنمای یخچال نمونهٔ مربع رنگ دارد نه نام رنگ', (tester) async {
+    final font = FontLoader('Roboto')
+      ..addFont(
+        Future.value(
+          ByteData.sublistView(
+            File('C:/Windows/Fonts/tahoma.ttf').readAsBytesSync(),
+          ),
+        ),
+      );
+    await font.load();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: Directionality(
+            textDirection: TextDirection.rtl,
+            child: SingleChildScrollView(
+              child: ModuleHistory(
+                database: _HistoryDb(),
+                module: {
+                  'id': 'refrigerator',
+                  'ui': {
+                    'fields': [
+                      {'key': 'TempIn'},
+                      {'key': 'TempOut'},
+                    ],
+                  },
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('فیروزه‌ای: داخل     زرد: بیرون'), findsNothing);
+    for (final entry in {
+      'دمای داخل': const Color(0xFF60E0CD),
+      'دمای بیرون': const Color(0xFFFFC97B),
+    }.entries) {
+      final swatch = find.byKey(ValueKey('history-swatch-${entry.key}'));
+      expect(tester.getSize(swatch), const Size(14, 14));
+      expect(
+        tester
+            .widget<ColoredBox>(
+              find.descendant(of: swatch, matching: find.byType(ColoredBox)),
+            )
+            .color,
+        entry.value,
+      );
+      expect(find.text(entry.key), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(ModuleHistory),
+      matchesGoldenFile('preview-fridge-legend.png'),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('دما و گاز از آرشیو همان ماژول و روی محورهای جدا رسم می‌شوند', (
     tester,
   ) async {

@@ -145,9 +145,41 @@ class _ModuleHistoryState extends State<ModuleHistory> {
               axisLabel: item.$3,
             ),
           ),
-          if (item.$2 != null) const Text('فیروزه‌ای: داخل     زرد: بیرون'),
+          if (item.$2 != null)
+            const Wrap(
+              spacing: 20,
+              runSpacing: 8,
+              children: [
+                _LegendSwatch(color: Color(0xFF60E0CD), label: 'دمای داخل'),
+                _LegendSwatch(color: Color(0xFFFFC97B), label: 'دمای بیرون'),
+              ],
+            ),
         ],
       ],
     );
   }
+}
+
+/// مربع واقعی رنگ خط کنار عنوان می‌آید؛ نام رنگ جای نمونهٔ بصری نیست.
+class _LegendSwatch extends StatelessWidget {
+  const _LegendSwatch({required this.color, required this.label});
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      ExcludeSemantics(
+        child: SizedBox(
+          key: ValueKey('history-swatch-$label'),
+          width: 14,
+          height: 14,
+          child: ColoredBox(color: color),
+        ),
+      ),
+      const SizedBox(width: 8),
+      Text(label),
+    ],
+  );
 }

@@ -7,11 +7,21 @@ from types import SimpleNamespace
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server import Store
-from alert_service import AlertService
+from alert_service import AlertService, power_duration
 from power_service import PowerService
 
 
 class PowerTests(unittest.TestCase):
+    def test_notification_duration_is_readable_without_zero_units(self):
+        cases = [(0, '۰ ثانیه'), (45, '۴۵ ثانیه'), (60, '۱ دقیقه'),
+                 (900, '۱۵ دقیقه'), (3600, '۱ ساعت'), (3725, '۱ ساعت و ۲ دقیقه و ۵ ثانیه'),
+                 (90061, '۱ روز و ۱ ساعت و ۱ دقیقه و ۱ ثانیه')]
+        for seconds, text in cases:
+            with self.subTest(seconds=seconds):
+                self.assertEqual(power_duration(seconds), text+' (تقریبی)')
+        for invalid in (None, -1, True, float('nan'), '60'):
+            self.assertEqual(power_duration(invalid), 'مدت نامشخص')
+
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.folder.name)/'test.sqlite3')
@@ -50,6 +60,8 @@ class PowerTests(unittest.TestCase):
         self.alerts.dispatch(); self.alerts.dispatch()
         self.assertEqual(len(self.sent), 1)
         self.assertIn('تقریبی', self.sent[0][0]['body'])
+        self.assertIn('۱۵ دقیقه (تقریبی)', self.sent[0][0]['body'])
+        self.assertNotIn('900', self.sent[0][0]['body'])
         self.assertGreater(self.sent[0][1], 900)
         again = PowerService(self.store, self.alerts, lambda: self.sample)
         again.tick()
