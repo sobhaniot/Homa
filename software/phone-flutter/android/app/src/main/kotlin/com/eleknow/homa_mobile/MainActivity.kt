@@ -15,6 +15,12 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "homa/push")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "motionSoundState" -> result.success(MotionAlarmService.sounding)
+                    "stopMotionSound" -> {
+                        // فرمان ریست به رزبری ارسال نمی‌شود.
+                        MotionAlarmService.stopSound(this)
+                        result.success(null)
+                    }
                     "state" -> result.success(HomaPush.state(this))
                     "registrationConfig" -> {
                         val data = call.arguments as? Map<*, *>

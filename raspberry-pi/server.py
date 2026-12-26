@@ -25,6 +25,7 @@ import paho.mqtt.client as mqtt
 from push_service import PushService
 from alert_service import AlertService
 from power_service import PowerService
+from motion_service import MotionService
 
 ROOT = Path(__file__).parent
 MAX_PAYLOAD = 16384
@@ -720,9 +721,17 @@ class Application:
         self._push = None
         self._alerts = None
         self._power = None
+        self._motion = None
         self._remote_control = None
         self.collector.remote_control = lambda: self.remote_control
         self.collector.alert_sample = lambda module, row: self.alerts.evaluate(module, row)
+
+    @property
+    def motion(self):
+        with self.store.lock:
+            if self._motion is None:
+                self._motion = MotionService(self.store, self.alerts)
+            return self._motion
 
     @property
     def power(self):
@@ -743,8 +752,16 @@ class Application:
         with self.store.lock:
             if self._remote_control is None:
                 from remote_control import RemoteControl
-                self._remote_control=RemoteControl(self.directory,self.store.setting('installation'),lambda ident,data:self.collector.apply_values(ident,data,direct=True),catalog=lambda:self.collector.catalog('local'),power_history=lambda:dict(events=self.power.history()))
+                self._remote_control=RemoteControl(self.directory,self.store.setting('installation'),lambda ident,data:self.collector.apply_values(ident,data,direct=True),catalog=lambda:self.collector.catalog('local'),power_history=lambda:dict(events=self.power.history()),motion=self.motion_request)
             return self._remote_control
+
+    def motion_request(self, data):
+        if not isinstance(data, dict): raise ValueError('درخواست نامعتبر است')
+        action = data.get('action')
+        if action == 'state': return self.motion.state()
+        if action == 'configure': return self.motion.configure(data)
+        if action == 'reset': return self.motion.reset()
+        raise ValueError('عملیات نامعتبر است')
 
     @property
     def push(self):
@@ -906,9 +923,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, self.app.push.unregister(data))
                 if path == '/api/push/test':
                     return self.reply(202, self.app.push.test(data))
-                if path in ('/api/push/alerts', '/api/push/alert-history', '/api/push/power-history', '/api/push/ack'):
+                if path in ('/api/push/alerts', '/api/push/alert-history', '/api/push/power-history', '/api/push/ack', '/api/push/motion'):
                     with self.app.push.lock:
                         self.app.push.verify_device(data)
+                    if path.endswith('/motion'):
+                        return self.reply(200, self.app.motion_request(data.get('motion', {})))
                     if path.endswith('/ack'):
                         ident = data.get('event_id', '')
                         if not isinstance(ident, str) or not re.fullmatch('[a-f0-9]{32}', ident):
@@ -922,6 +941,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, dict(error='مسیر اعلان پیدا نشد'))
         if self.command == 'GET' and path == '/api/power/history':
             return self.reply(200, dict(events=self.app.power.history()))
+        if self.command == 'GET' and path == '/api/motion':
+            return self.reply(200, self.app.motion.state())
+        if self.command == 'GET' and path == '/api/motion/history':
+            return self.reply(200, dict(events=self.app.motion.history()))
+        if self.command == 'POST' and path == '/api/motion':
+            return self.reply(200, self.app.motion.configure(self.body()))
+        if self.command == 'POST' and path == '/api/motion/reset':
+            return self.reply(200, self.app.motion.reset())
         alert_match = re.fullmatch('/api/modules/([a-z0-9_-]{1,40})/alerts', path)
         if alert_match:
             module = next((m for m in self.app.store.modules() if m['id'] == alert_match[1]), None)
@@ -1153,11 +1180,13 @@ def main():
     app.push.thread.start()
     app.alerts.thread.start()
     app.power.thread.start()
+    app.motion.thread.start()
     def shutdown(signum, frame):
         app.collector.stop.set()
         app.push.stop.set()
         app.alerts.stop.set()
         app.power.stop.set()
+        app.motion.stop.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
         if tls_server:
             threading.Thread(target=tls_server.shutdown, daemon=True).start()
@@ -1169,6 +1198,7 @@ def main():
     app.push.thread.join(timeout=12)
     app.alerts.thread.join(timeout=5)
     app.power.thread.join(timeout=5)
+    app.motion.thread.join(timeout=5)
     app.power.close()
     server.server_close()
     if tls_server:

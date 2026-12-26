@@ -30,6 +30,7 @@ Uri pushEndpoint(String base, String action) {
     'alerts',
     'alert-history',
     'power-history',
+    'motion',
     'ack',
   ].contains(action)) {
     throw const FormatException('عملیات نامعتبر');
@@ -112,6 +113,7 @@ class PushClient {
             'device_secret': state['device_secret'],
             if (action == 'register') 'token': state['token'],
             if (action == 'ack') 'event_id': state['event_id'],
+            if (action == 'motion') 'motion': state['motion'],
           }),
         );
         // سرور طول صریح بدنه می‌خواهد؛ طول برحسب بایت است، نه تعداد حروف فارسی.

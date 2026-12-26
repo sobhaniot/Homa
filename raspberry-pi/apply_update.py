@@ -22,7 +22,8 @@ def main():
     for relative in expected:
         if not (source/relative).is_file():
             raise SystemExit('Missing file: '+relative)
-    expected.append('power_service.py')
+    expected.extend(['power_service.py', 'motion_service.py'])
+    ast.parse((source/'motion_service.py').read_text())
     if not (source/'power_service.py').is_file():
         raise SystemExit('Missing power_service.py')
     os.umask(0o077)
@@ -31,6 +32,12 @@ def main():
     shutil.copy2(destination/'server.py',backup/'server.py')
     if (destination/'power_service.py').exists():
         shutil.copy2(destination/'power_service.py',backup/'power_service.py')
+    if (destination/'motion_service.py').exists():
+        shutil.copy2(destination/'motion_service.py',backup/'motion_service.py')
+    # دسترسی خواندن GPIO فقط به سرویس هما داده می‌شود؛ تنظیم پایه تغییر نمی‌کند.
+    gpio_override=Path('/etc/systemd/system/homa.service.d/30-homa-gpio.conf')
+    if gpio_override.exists():
+        shutil.copy2(gpio_override,backup/'gpio-override.conf')
     if (destination/'push_service.py').exists():
         shutil.copy2(destination/'push_service.py',backup/'push_service.py')
     if (destination/'alert_service.py').exists():
@@ -43,6 +50,9 @@ def main():
             connection.backup(snapshot)
             assert snapshot.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
     try:
+        gpio_override.parent.mkdir(parents=True,exist_ok=True)
+        gpio_override.write_text('[Service]\nSupplementaryGroups=gpio\n')
+        subprocess.run(['systemctl','daemon-reload'],check=True)
         for relative in expected:
             shutil.copy2(source/relative,destination/relative)
             (destination/relative).chmod(0o644)
@@ -60,6 +70,13 @@ def main():
         with urllib.request.urlopen('http://127.0.0.1:8080/calendar.js',timeout=3) as response:
             assert response.status==200
     except Exception:
+        if (backup/'gpio-override.conf').exists():
+            shutil.copy2(backup/'gpio-override.conf',gpio_override)
+        elif gpio_override.exists():
+            gpio_override.unlink()
+        subprocess.run(['systemctl','daemon-reload'],check=True)
+        if (backup/'motion_service.py').exists():
+            shutil.copy2(backup/'motion_service.py',destination/'motion_service.py')
         if (backup/'power_service.py').exists():
             shutil.copy2(backup/'power_service.py',destination/'power_service.py')
         shutil.copy2(backup/'server.py',destination/'server.py')

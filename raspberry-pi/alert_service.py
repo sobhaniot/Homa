@@ -234,6 +234,8 @@ class AlertService:
         if not row:
             return
         lifetime = 86400 if row['module_id'] == 'system-power' else 900
+        if row['module_id'] == 'system-motion':
+            lifetime = 30
         if self.clock()-row['ts'] > lifetime:
             with self.store.lock:
                 self.store.db.execute('UPDATE alert_history SET push_queued=1 WHERE id=?', (row['id'],)); self.store.db.commit()
@@ -244,6 +246,8 @@ class AlertService:
         if not sender.sender.configured:
             return
         body = 'ماژول: '+row['module_id']+' · مقدار: '+str(data['value'])
+        if row['module_id'] == 'system-motion':
+            body = 'در حالت آلارم، حرکت در ورودی GPIO18 تشخیص داده شد.'
         if row['module_id'] == 'system-power':
             duration = data.get('duration_seconds')
             body = 'رزبری دوباره روشن شد؛ خاموشی احتمالی: '+power_duration(duration)+'؛ علت قطع برق قطعی نیست.'

@@ -431,6 +431,22 @@ class PhoneController extends ChangeNotifier {
   }
 
   bool _secureCatalogBusy = false;
+  Future<Map<String, dynamic>> motionRequest(Map<String, dynamic> data) async {
+    if (route == 'external') {
+      final link = _active, generation = _generation;
+      return remote.command('', data, (packet) {
+        if (_active != link || _generation != generation || route != 'external') {
+          throw StateError('ارتباط عوض شد');
+        }
+        link!.send('homa/${settings.installation}/secure/request', packet);
+      }, motion: true);
+    }
+    final state = await PushClient.channel.invokeMapMethod<String, dynamic>('state') ?? {};
+    final saved = state['server_url'] as String? ?? '';
+    return PushClient(saved.isEmpty ? 'https://${settings.local.host}:8443' : saved,
+      settings.installation).request('motion', {...state, 'motion': data});
+  }
+
   Future<List<Map<String, dynamic>>> powerHistory() async {
     final Map<String, dynamic> result;
     if (route == 'external') {

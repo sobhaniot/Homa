@@ -17,6 +17,14 @@ import java.util.UUID
 
 object HomaPush {
     const val CHANNEL = "homa_alerts"
+    @Suppress("DEPRECATION")
+    fun showFallback(context: Context, body: String) {
+        createChannel(context)
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL) else Notification.Builder(context)
+        val notification = builder.setSmallIcon(R.drawable.homa_notification).setContentTitle("دزدگیر هما")
+            .setContentText(body).setCategory(Notification.CATEGORY_ALARM).setAutoCancel(true).build()
+        context.getSystemService(NotificationManager::class.java).notify(902, notification)
+    }
     fun createChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL, "هشدارهای هما", NotificationManager.IMPORTANCE_HIGH)
@@ -44,6 +52,10 @@ object HomaPush {
         val prefs = context.getSharedPreferences("homa_push", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false)) return
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (message.data["module_id"] == "system-motion") {
+            MotionAlarmService.start(context, message.data["body"] ?: "حرکت تشخیص داده شد")
+            return
+        }
         createChannel(context)
         val event = message.data["event_id"] ?: message.messageId ?: return
         val title = message.notification?.title ?: message.data["title"] ?: "هشدار هما"

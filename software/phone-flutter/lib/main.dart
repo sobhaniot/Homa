@@ -8,6 +8,7 @@ import 'core/local_layout.dart';
 import 'push_settings.dart';
 import 'alerts_page.dart';
 import 'power_history_page.dart';
+import 'motion_page.dart';
 import 'core/push_client.dart';
 
 import 'package:flutter/material.dart';
@@ -157,6 +158,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
+                    ),
+                    MotionGuardButton(
+                      enabled: widget.autoStart,
+                      load: () => controller.motionRequest({'action':'state'}),
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => MotionPage(
+                          load: () => controller.motionRequest({'action':'state'}),
+                          configure: (mode, cooldown) => controller.motionRequest({
+                            'action':'configure', 'mode':mode, 'cooldown':cooldown}),
+                        ),
+                      )),
                     ),
                     IconButton(
                       tooltip: 'خاموشی‌های احتمالی',

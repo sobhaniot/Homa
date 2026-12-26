@@ -115,6 +115,7 @@ class RemoteControlClient {
     bool probe = false,
     bool catalog = false,
     bool powerHistory = false,
+    bool motion = false,
   }) async {
     if (!ready) throw StateError('کنترل خارجی جفت نشده است');
     final rid = identity(), pending = Completer<Map<String, dynamic>>();
@@ -130,6 +131,8 @@ class RemoteControlClient {
             ? 'catalog'
             : powerHistory
             ? 'power_history'
+            : motion
+            ? 'motion'
             : 'settings',
         'module': module,
         'data': data,

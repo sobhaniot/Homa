@@ -58,6 +58,11 @@ class FcmSender:
                 data=dict(event_id=event['id'], module_id=event.get('module_id', '')),
                 android=dict(priority='high', ttl=f'{max(1, int(ttl))}s',
                     notification=dict(channel_id='homa_alerts', tag=event['id'])))
+            if event.get('module_id') == 'system-motion':
+                # پیام داده‌ای به سرویس گوشی فرصت ساخت اعلان مخصوص آژیر می‌دهد.
+                del message['notification']
+                del message['android']['notification']
+                message['data'].update(title=event['title'], body=event['body'])
             request = urllib.request.Request(
                 f'https://fcm.googleapis.com/v1/projects/{project}/messages:send',
                 data=json.dumps(dict(message=message)).encode(),
