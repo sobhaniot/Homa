@@ -74,6 +74,38 @@ class MotionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.motion.configure(config)
 
+    def test_continuous_motion_captures_without_count_limit(self):
+        self.motion.configure(dict(mode='alarm', cooldown=5))
+        with patch.object(self.motion, 'snapshot', return_value=b'\xff\xd8test\xff\xd9'):
+            self.sample(False)
+            self.sample(True)
+            for _ in range(3):
+                self.now += 6
+                self.motion.sample(True)
+        images = self.motion.images()
+        self.assertEqual(len(images), 4)
+        self.assertEqual(len(self.notices), 4)
+        part = self.motion.image_chunk(images[0]['id'], 0)
+        self.assertEqual(part['total'], 8)
+        with self.assertRaises(ValueError):
+            self.motion.image_chunk(images[0]['id'], -1)
+
+    def test_delete_only_selected_image(self):
+        self.motion.configure(dict(mode='alarm', cooldown=5))
+        with patch.object(self.motion, 'snapshot', return_value=b'\xff\xd8test\xff\xd9'):
+            self.sample(False)
+            self.sample(True)
+            self.now += 6
+            self.motion.sample(True)
+        images = self.motion.images()
+        self.assertEqual(len(images), 2)
+        self.assertTrue(self.motion.delete_image(images[0]['id'])['ok'])
+        self.assertEqual([x['id'] for x in self.motion.images()], [images[1]['id']])
+        with self.assertRaises(ValueError):
+            self.motion.delete_image(images[0]['id'])
+        with self.assertRaises(ValueError):
+            self.motion.delete_image('../invalid')
+
     @patch('motion_service.shutil.which', return_value='pinctrl')
     @patch('motion_service.subprocess.run')
     def test_input_only_and_active_low(self, run, _which):

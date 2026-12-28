@@ -1,5 +1,6 @@
 """پایش ورودی حرکتی دزدگیر؛ هیچ پایه‌ای را خروجی نمی‌کند."""
 import re
+import socket
 import shutil
 import subprocess
 import threading
@@ -38,10 +39,74 @@ class MotionService:
         self.error = None
         self.alarm = False
         self.last_notice = 0
+        self.upload_enabled = lambda: False
+        self.eleknow_enabled = lambda: False
         self.lock = threading.RLock()
         with store.lock:
             store.db.execute('CREATE TABLE IF NOT EXISTS motion_events (id TEXT PRIMARY KEY, ts REAL, mode TEXT)')
+            store.db.execute('CREATE TABLE IF NOT EXISTS motion_images (id TEXT PRIMARY KEY, ts REAL NOT NULL, jpeg BLOB NOT NULL)')
             store.db.commit()
+
+    def snapshot(self):
+        """تصویر تازه فقط از سوکت خصوصی سرویس دوربین خوانده می‌شود."""
+        if not hasattr(socket, 'AF_UNIX'):
+            return None
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(0.5)
+                client.connect('/run/homa-camera/snapshot.sock')
+                data = bytearray()
+                while len(data) < 500000:
+                    chunk = client.recv(min(65536, 500000-len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+            if data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9'):
+                return bytes(data)
+        except OSError:
+            pass
+        return None
+
+    def image(self, ident):
+        # دسترسی به این عملیات از مسیر احراز هویت‌شدهٔ گوشی انجام می‌شود.
+        if not isinstance(ident, str) or not re.fullmatch('[a-f0-9]{32}', ident):
+            raise ValueError('شناسهٔ تصویر نامعتبر است')
+        with self.store.lock:
+            row = self.store.db.execute('SELECT jpeg FROM motion_images WHERE id=?', (ident,)).fetchone()
+        if not row:
+            raise ValueError('تصویر موجود نیست')
+        return bytes(row['jpeg'])
+
+    def images(self, offset=0):
+        if type(offset) is not int or not 0 <= offset <= 10000000:
+            raise ValueError('بازهٔ تصاویر نامعتبر است')
+        with self.store.lock:
+            return [dict(id=row['id'], ts=row['ts']) for row in self.store.db.execute(
+                'SELECT id,ts FROM motion_images ORDER BY ts DESC,id DESC LIMIT 20 OFFSET ?', (offset,))]
+
+    def thumbnail(self, ident):
+        from push_service import motion_thumbnail
+        return dict(data=motion_thumbnail(self.image(ident)))
+
+    def delete_image(self, ident):
+        # فقط تصویر انتخاب‌شده حذف می‌شود؛ سابقهٔ رخداد هشدار باقی می‌ماند.
+        if not isinstance(ident, str) or not re.fullmatch('[a-f0-9]{32}', ident):
+            raise ValueError('شناسهٔ تصویر نامعتبر است')
+        with self.store.lock:
+            cursor = self.store.db.execute('DELETE FROM motion_images WHERE id=?', (ident,))
+            self.store.db.commit()
+            if cursor.rowcount != 1:
+                raise ValueError('تصویر موجود نیست')
+        return dict(ok=True)
+
+    def image_chunk(self, ident, offset):
+        import base64
+        image = self.image(ident)
+        if type(offset) is not int or not 0 <= offset < len(image):
+            raise ValueError('بازهٔ تصویر نامعتبر است')
+        # قطعه‌های کوچک با محدودیت بستهٔ MQTT و کانال رمزگذاری سازگارند.
+        return dict(data=base64.b64encode(image[offset:offset+9000]).decode('ascii'),
+                    total=len(image), offset=offset)
 
     def state(self):
         with self.lock:
@@ -75,21 +140,34 @@ class MotionService:
             self.error = None
             if value != self.raw:
                 self.raw, self.changed = value, now
-            if now - self.changed < 0.2 or value == self.motion:
+            if now - self.changed < 0.2:
                 return
+            edge = value != self.motion
             self.motion = value
             config = self.store.setting('motion_config_v1', dict(mode='off', cooldown=60))
             if not value or config['mode'] == 'off':
                 return
+            # هنگام حرکت پیوسته، تا وقتی دزدگیر فعال است در هر فاصله تصویر تازه می‌گیریم؛ سقف تعداد نداریم.
+            due = config['mode'] == 'alarm' and now - self.last_notice >= config['cooldown']
+            if not edge and not due:
+                return
             ident = uuid.uuid4().hex
-            if config['mode'] == 'alarm':
+            if config['mode'] == 'alarm' and edge:
                 self.alarm = True
+            image = self.snapshot() if due else None
             with self.store.lock:
                 self.store.db.execute('INSERT INTO motion_events VALUES (?,?,?)', (ident, now, config['mode']))
-                if config['mode'] == 'alarm' and now - self.last_notice >= config['cooldown']:
+                if due:
+                    if image:
+                        self.store.db.execute('INSERT INTO motion_images VALUES (?,?,?)', (ident, now, image))
+                        # صف پایدار فقط برای عکس‌های جدید و پس از فعال‌سازی مجوز Drive ساخته می‌شود.
+                        if self.upload_enabled():
+                            self.store.db.execute('INSERT OR IGNORE INTO drive_uploads(id) VALUES (?)', (ident,))
+                        if self.eleknow_enabled():
+                            self.store.db.execute('INSERT OR IGNORE INTO eleknow_uploads(id) VALUES (?)', (ident,))
                     event = dict(event_id=ident, module_id='system-motion', name='تشخیص حرکت',
                                  level='critical', value=0, started=now)
-                    self.alerts.record(event, 'raised', now, True, 'motion')
+                    self.alerts.record(event, 'raised', now, True, 'motion' if edge else 'motion_repeat')
                     self.last_notice = now
                 self.store.db.commit()
 

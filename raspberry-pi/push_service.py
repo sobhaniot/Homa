@@ -6,12 +6,30 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
 import uuid
 import urllib.request
 import urllib.error
+import base64
+
+
+def motion_thumbnail(jpeg):
+    """نسخهٔ کوچک سازگار با سقف بایتی FCM؛ اصل تصویر روی رزبری می‌ماند."""
+    for width, quality in ((160, 12), (128, 16), (96, 20)):
+        try:
+            result = subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error',
+                '-f', 'image2pipe', '-i', 'pipe:0', '-vf', f'scale={width}:-2',
+                '-frames:v', '1', '-q:v', str(quality), '-f', 'image2pipe',
+                '-vcodec', 'mjpeg', 'pipe:1'], input=jpeg, capture_output=True,
+                timeout=5, check=True).stdout
+            if result.startswith(b'\xff\xd8') and len(result) <= 2300:
+                return base64.b64encode(result).decode('ascii')
+        except (OSError, subprocess.SubprocessError):
+            break
+    return None
 
 
 class PushFailure(Exception):
@@ -63,6 +81,10 @@ class FcmSender:
                 del message['notification']
                 del message['android']['notification']
                 message['data'].update(title=event['title'], body=event['body'])
+                if event.get('image'):
+                    message['data']['image'] = event['image']
+                if event.get('silent'):
+                    message['data']['silent'] = '1'
             request = urllib.request.Request(
                 f'https://fcm.googleapis.com/v1/projects/{project}/messages:send',
                 data=json.dumps(dict(message=message)).encode(),

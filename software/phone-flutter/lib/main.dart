@@ -18,6 +18,35 @@ import 'core/connection.dart';
 
 void main() => runApp(const HomaApp());
 
+/// بازکردن دزدگیر از اعلان، با همان مسیر اتصال امن برنامه.
+class MotionNotificationPage extends StatefulWidget {
+  const MotionNotificationPage({super.key});
+  @override
+  State<MotionNotificationPage> createState() => _MotionNotificationPageState();
+}
+
+class _MotionNotificationPageState extends State<MotionNotificationPage> {
+  final controller = PhoneController(store: DeviceSettingsStore());
+  late final Future<void> ready = controller.start();
+  @override
+  void dispose() { controller.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) => FutureBuilder<void>(
+    future: ready,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
+      return MotionPage(
+        load: () => controller.motionRequest({'action':'state'}),
+        request: controller.motionRequest,
+        configure: (mode, cooldown) => controller.motionRequest({
+          'action':'configure', 'mode':mode, 'cooldown':cooldown}),
+      );
+    },
+  );
+}
+
 class HomaApp extends StatelessWidget {
   final PhoneController? controller;
   final bool autoStart;
@@ -43,6 +72,7 @@ class HomaApp extends StatelessWidget {
         Directionality(textDirection: TextDirection.rtl, child: child!),
     home: Dashboard(controller: controller, autoStart: autoStart),
     routes: {
+      '/motion': (_) => const MotionNotificationPage(),
       '/cameras': (_) => const HomaCameraPage(),
       '/cameras-external': (_) =>
           const HomaCameraPage(initialExternalOnly: true),
@@ -165,6 +195,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                       onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
                         builder: (_) => MotionPage(
                           load: () => controller.motionRequest({'action':'state'}),
+                          request: controller.motionRequest,
                           configure: (mode, cooldown) => controller.motionRequest({
                             'action':'configure', 'mode':mode, 'cooldown':cooldown}),
                         ),

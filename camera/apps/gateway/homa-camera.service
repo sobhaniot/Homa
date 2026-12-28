@@ -6,6 +6,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=sobhan
+Group=homa
+RuntimeDirectory=homa-camera
+RuntimeDirectoryMode=0750
 ExecStart=/usr/bin/python3 /home/sobhan/homa-camera/gateway.py --config /home/sobhan/homa-camera/gateway.json
 Restart=on-failure
 RestartSec=5

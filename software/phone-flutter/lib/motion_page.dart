@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'alarm_gallery.dart';
+import 'eleknow_gallery.dart';
 
 /// کنترل صدای محلی؛ هیچ درخواست ریستی به رزبری نمی‌فرستد.
 class MotionSound {
@@ -57,7 +59,8 @@ class _MotionGuardButtonState extends State<MotionGuardButton> {
 
 /// حالت دزدگیر مرجعش رزبری است؛ بازخوانی فرمان عملیاتی نمی‌فرستد.
 class MotionPage extends StatefulWidget {
-  const MotionPage({super.key, required this.load, required this.configure, this.soundPlaying = MotionSound.isPlaying, this.stopSound = MotionSound.stop});
+  const MotionPage({super.key, required this.load, required this.configure, this.request, this.soundPlaying = MotionSound.isPlaying, this.stopSound = MotionSound.stop});
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic>)? request;
   final Future<Map<String, dynamic>> Function() load;
   final Future<bool> Function() soundPlaying;
   final Future<void> Function() stopSound;
@@ -131,6 +134,13 @@ class _MotionPageState extends State<MotionPage> {
           child: Text('${state['cooldown'] ?? 60} ثانیه'))),
       if (sounding)
         FilledButton(onPressed: stopSound, child: const Text('توقف هشدار')),
+      if (widget.request != null)
+        TextButton.icon(icon: const Icon(Icons.photo_library_outlined),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => AlarmGallery(request: widget.request!))),
+          label: const Text('تصاویر دزدگیر')),
+      TextButton.icon(icon: const Icon(Icons.cloud_outlined),
+        onPressed: () => openEleknowGallery(context), label: const Text('آرشیو الکنو')),
       if (error != null) Text(error!, style: const TextStyle(color: Colors.orange)),
     ]),
   );

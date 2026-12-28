@@ -18,6 +18,9 @@ import '../modules/refrigerator/refrigerator_snapshot.dart';
 import '../modules/server_module_cards.dart';
 import '../ui/glass_card.dart';
 import '../power_history_page.dart';
+import '../motion_page.dart';
+import '../motion_card.dart';
+import 'package:flutter/services.dart';
 import '../ui/mosaic_board.dart';
 
 class HomaApp extends StatelessWidget {
@@ -98,10 +101,40 @@ class _DashboardPageState extends State<DashboardPage> {
   int _chartLoadGeneration = 0;
   double _targetTemperature = 9.0;
   double _targetHysteresis = 1.0;
+  Timer? _motionTimer;
+  bool _motionBusy = false;
+  final _motionState = ValueNotifier<Map<String, dynamic>>({});
+
+  Future<void> _pollMotion() async {
+    if (_motionBusy) return;
+    _motionBusy = true;
+    Map<String, dynamic> state = {};
+    try {
+      if (_mqtt is RaspberryService && _mqtt.isConnected) {
+        state = await _mqtt.motionState();
+      }
+    } catch (error) {
+      // قطع ارتباط نباید به‌عنوان وضعیت امن یا حرکت گزارش شود.
+      state = {'error': '$error'};
+    } finally {
+      if (mounted && jsonEncode(_motionState.value) != jsonEncode(state)) {
+        _motionState.value = state;
+      }
+      try {
+        await const MethodChannel('homa/motion').invokeMethod('update', {
+          'visible': state['mode'] == 'monitor' || state['mode'] == 'alarm',
+          'red': state['motion'] == true || state['alarm'] == true,
+          'sound': state['mode'] == 'alarm' && state['alarm'] == true,
+        });
+      } catch (_) {}
+      _motionBusy = false;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _motionTimer = Timer.periodic(const Duration(seconds: 1), (_) => _pollMotion());
     _mqtt = widget.mqttService ?? RaspberryService();
     if (_mqtt is RaspberryService) {
       _hostController.text = '192.168.1.55';
@@ -554,6 +587,8 @@ class _DashboardPageState extends State<DashboardPage> {
 
   @override
   void dispose() {
+    _motionTimer?.cancel();
+    _motionState.dispose();
     unawaited(_control?.close());
     _snapshotSubscription?.cancel();
     _historySubscription?.cancel();
@@ -656,14 +691,33 @@ class _DashboardPageState extends State<DashboardPage> {
                 ],
               ),
               const SizedBox(height: 16),
-              _buildBrokerCard(),
-              const SizedBox(height: 16),
               if (_mqtt is RaspberryService && _mqtt.supportsServerUi)
                 MosaicBoard(
-                  modules: _mqtt.moduleDefinitions,
+                  // دزدگیر یک کارت محلی در همان صفحهٔ موزاییکی است.
+                  modules: [
+                    ..._mqtt.moduleDefinitions.where((m) => m['id'] != 'system-motion'),
+                    {'id': 'system-motion', 'name': 'دزدگیر'},
+                  ],
                   save: _mqtt.saveModuleLayout,
                   load: _mqtt.loadModuleLayouts,
-                  builder: (m) => ServerModuleCards(
+                  builder: (m) => m['id'] == 'system-motion'
+                      ? ValueListenableBuilder<Map<String, dynamic>>(
+                          valueListenable: _motionState,
+                          builder: (context, state, _) => MotionCard(
+                            state: state,
+                            configure: _mqtt.motionConfigure,
+                            reset: _mqtt.motionReset,
+                            openSettings: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(builder: (_) => MotionPage(
+                                load: _mqtt.motionState,
+                                configure: _mqtt.motionConfigure,
+                                reset: _mqtt.motionReset,
+                                media: _mqtt.motionMedia,
+                              )),
+                            ),
+                          ),
+                        )
+                      : ServerModuleCards(
                     key: ValueKey(m['id']),
                     service: _mqtt,
                     moduleId: m['id'],
@@ -717,11 +771,37 @@ class _DashboardPageState extends State<DashboardPage> {
           ),
         ),
         _StatusPill(connected: _connected, connecting: _connecting),
+        IconButton(
+          tooltip: 'تنظیمات اتصال',
+          onPressed: _showConnectionSettings,
+          icon: const Icon(Icons.settings, color: Color(0xFF72E4D2), size: 28),
+        ),
       ],
     );
   }
 
-  Widget _buildBrokerCard() => _GlassCard(
+  Future<void> _showConnectionSettings() async {
+    // تنظیم اتصال محلی است و از همین کنترل‌های ذخیره‌شده استفاده می‌کند.
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, refresh) => AlertDialog(
+          title: const Text('تنظیمات اتصال'),
+          content: SizedBox(
+            width: 680,
+            child: SingleChildScrollView(child: _buildBrokerCard(
+              refresh: () { if (context.mounted) refresh(() {}); },
+            )),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('بستن')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBrokerCard({VoidCallback? refresh}) => _GlassCard(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -758,7 +838,12 @@ class _DashboardPageState extends State<DashboardPage> {
               child: FilledButton.icon(
                 onPressed: _connecting
                     ? null
-                    : (_connected ? _disconnect : _connect),
+                    : () async {
+                        final operation = _connected ? _disconnect() : _connect();
+                        refresh?.call();
+                        await operation;
+                        if (mounted) refresh?.call();
+                      },
                 icon: Icon(_connected ? Icons.link_off : Icons.link),
                 label: Text(
                   _connecting
@@ -791,9 +876,10 @@ class _DashboardPageState extends State<DashboardPage> {
                   decoration: InputDecoration(
                     labelText: 'رمز پنل؛ فقط برای ورود اول یا تمدید نشست',
                     suffixIcon: IconButton(
-                      onPressed: () => setState(
-                        () => _showServerPassword = !_showServerPassword,
-                      ),
+                      onPressed: () {
+                        setState(() => _showServerPassword = !_showServerPassword);
+                        refresh?.call();
+                      },
                       icon: Icon(
                         _showServerPassword
                             ? Icons.visibility_off

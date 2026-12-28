@@ -5,6 +5,8 @@
 #include <flutter/flutter_view_controller.h>
 
 #include <memory>
+#include <flutter/method_channel.h>
+#include <flutter/encodable_value.h>
 
 #include "win32_window.h"
 
@@ -29,6 +31,7 @@ class FlutterWindow : public Win32Window {
   bool AddTrayIcon();
   void ShowFromTray();
   void EnableStartup();
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> motion_channel_;
   bool tray_added_ = false;
   HWND tray_window_ = nullptr;
   UINT taskbar_created_ = 0;

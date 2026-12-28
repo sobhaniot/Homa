@@ -248,11 +248,24 @@ class AlertService:
         body = 'ماژول: '+row['module_id']+' · مقدار: '+str(data['value'])
         if row['module_id'] == 'system-motion':
             body = 'در حالت آلارم، حرکت در ورودی GPIO18 تشخیص داده شد.'
+            with self.store.lock:
+                image = self.store.db.execute('SELECT jpeg FROM motion_images WHERE id=?',
+                    (data['event_id'],)).fetchone()
+            if image:
+                from push_service import motion_thumbnail
+                thumbnail = motion_thumbnail(bytes(image['jpeg']))
+            else:
+                thumbnail = None
         if row['module_id'] == 'system-power':
             duration = data.get('duration_seconds')
             body = 'رزبری دوباره روشن شد؛ خاموشی احتمالی: '+power_duration(duration)+'؛ علت قطع برق قطعی نیست.'
-        sender.enqueue(dict(id='alert_'+str(row['id'])+'_'+data['event_id'], module_id=row['module_id'],
-            title=(prefix+' · '+data['name'])[:150], body=body), ttl=max(1,int(lifetime-(self.clock()-row['ts']))))
+        notification = dict(id='alert_'+str(row['id'])+'_'+data['event_id'], module_id=row['module_id'],
+            title=(prefix+' · '+data['name'])[:150], body=body)
+        if row['module_id'] == 'system-motion' and thumbnail:
+            notification['image'] = thumbnail
+        if row['module_id'] == 'system-motion' and data.get('reason') == 'motion_repeat':
+            notification['silent'] = True
+        sender.enqueue(notification, ttl=max(1,int(lifetime-(self.clock()-row['ts']))))
         with self.store.lock:
             self.store.db.execute('UPDATE alert_history SET push_queued=1 WHERE id=?', (row['id'],)); self.store.db.commit()
 

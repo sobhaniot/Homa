@@ -6,12 +6,63 @@ import io.flutter.plugin.common.MethodChannel
 import com.google.firebase.messaging.FirebaseMessaging
 import android.os.Build
 import android.Manifest
+import android.content.Intent
+import android.app.Activity
 
 class MainActivity : FlutterActivity() {
+    private var photoResult: MethodChannel.Result? = null
+    private var photoBytes: ByteArray? = null
+
+    // انتخاب محل ذخیره با پنجرهٔ استاندارد اندروید؛ مجوز دسترسی گسترده لازم نیست.
+    @Deprecated("Android activity result callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 7812) return
+        val result = photoResult ?: return
+        val bytes = photoBytes
+        photoResult = null
+        photoBytes = null
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null || bytes == null) {
+            result.success(null)
+            return
+        }
+        try {
+            val stream = contentResolver.openOutputStream(uri) ?: throw IllegalStateException()
+            stream.use { it.write(bytes) }
+            result.success(uri.toString())
+        } catch (_: Exception) {
+            result.error("save", "ذخیرهٔ تصویر ناموفق بود", null)
+        }
+    }
     // مسیر مستقیم برای بازکردن صفحهٔ دوربین از ابزار نصب و میان‌بر خود اپ.
     override fun getInitialRoute(): String? = intent.getStringExtra("route") ?: super.getInitialRoute()
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "homa/photos")
+            .setMethodCallHandler { call, result ->
+                val bytes = call.argument<ByteArray>("bytes")
+                val name = call.argument<String>("name")
+                if (call.method != "save") result.notImplemented()
+                else if (bytes == null || bytes.size > 500000 || name == null ||
+                    !Regex("homa-alarm-[a-f0-9]{32}\\.jpg").matches(name) || photoResult != null) {
+                    result.error("invalid", "درخواست ذخیره نامعتبر است", null)
+                } else {
+                    photoResult = result
+                    photoBytes = bytes
+                    try {
+                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/jpeg"
+                            putExtra(Intent.EXTRA_TITLE, name)
+                        }, 7812)
+                    } catch (_: Exception) {
+                        photoResult = null
+                        photoBytes = null
+                        result.error("save", "انتخاب محل ذخیره ناموفق بود", null)
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "homa/push")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

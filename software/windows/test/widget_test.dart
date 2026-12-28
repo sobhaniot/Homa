@@ -39,6 +39,9 @@ void main() {
     service.externalBrokerReceivedAt = DateTime.utc(2026, 10, 30);
     await tester.pumpWidget(HomaApp(mqttService: service));
     await tester.pumpAndSettle();
+    expect(find.text('بروکر خارجی · مدیریت از رزبری'), findsNothing);
+    await tester.tap(find.byTooltip('تنظیمات اتصال'));
+    await tester.pumpAndSettle();
     expect(find.text('بروکر خارجی · مدیریت از رزبری'), findsOneWidget);
     expect(find.text('broker.emqx.io:8883 · TLS'), findsOneWidget);
     expect(
@@ -57,7 +60,7 @@ void main() {
     );
   });
 
-  testWidgets('داشبورد فارسی ماژول یخچال و بروکر را نمایش می‌دهد', (
+  testWidgets('تنظیمات اتصال از چرخ‌دنده باز می‌شود', (
     tester,
   ) async {
     final service = LegacyMqttService(
@@ -67,8 +70,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('پایش و کنترل خانه'), findsOneWidget);
-    expect(find.text('اتصال به بروکر'), findsOneWidget);
+    expect(find.text('اتصال به بروکر'), findsNothing);
     expect(find.text('نمایشگر یخچال'), findsOneWidget);
+    await tester.tap(find.byTooltip('تنظیمات اتصال'));
+    await tester.pumpAndSettle();
+    expect(find.text('اتصال به بروکر'), findsOneWidget);
     expect(find.text('test.mosquitto.org'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());

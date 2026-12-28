@@ -86,6 +86,18 @@ class RaspberryService extends LegacyMqttService {
         .toList();
   }
 
+  // وضعیت و فرمان دزدگیر فقط از رزبری خوانده و ارسال می‌شود.
+  Future<Map<String, dynamic>> motionState() async =>
+      Map<String, dynamic>.from(await _request('GET', '/api/motion') as Map);
+  Future<Map<String, dynamic>> motionConfigure(String mode, int cooldown) async =>
+      Map<String, dynamic>.from(await _request('POST', '/api/motion',
+          {'mode': mode, 'cooldown': cooldown}) as Map);
+  Future<Map<String, dynamic>> motionReset() async =>
+      Map<String, dynamic>.from(await _request('POST', '/api/motion/reset', {}) as Map);
+  // تصاویر از آرشیو رزبری خوانده می‌شوند؛ حذف فقط با درخواست صریح کاربر است.
+  Future<Map<String, dynamic>> motionMedia(Map<String, dynamic> data) async =>
+      Map<String, dynamic>.from(await _request('POST', '/api/motion/media', data) as Map);
+
   Future<List<Map<String, dynamic>>> powerHistory() async {
     // لیست از آرشیو پایدار رایانه خوانده می‌شود؛ آفلاین هم قابل مشاهده است.
     return (await database.readAlerts(moduleId: 'system-power', limit: 500))

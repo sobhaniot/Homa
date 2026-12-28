@@ -140,11 +140,13 @@ def module_ui(module, row):
             fields.append(field)
     if module.get('protocol') == 'legacy_lights_v1':
         # فرمان لحظه‌ای است، نه وضعیت روشن/خاموش؛ مقدار قبلی هرگز بازپخش نمی‌شود.
+        defaults = {str(i): ('چراغ '+str(i)) if i <= 6 else
+                    ('همهٔ چراغ‌ها' if i == 7 else 'شبیه‌سازی حضور') for i in range(1, 9)}
+        labels = dict(defaults, **module.get('action_labels', {}))
         fields = [f for f in fields if f['key'] != 'LampCommand'] + [dict(
             key='LampCommand', label='فرمان چراغ‌ها', type='integer', visible=False, editable=True,
             unit='', min=1, max=8, action=True,
-            choices=[dict(value=i, label=('چراغ '+str(i)) if i<=6 else
-                          ('همهٔ چراغ‌ها' if i==7 else 'شبیه‌سازی حضور')) for i in range(1,9)])]
+            choices=[dict(value=i, label=labels[str(i)]) for i in range(1, 9)])]
     resolved = []
     for src in fields:
         field = dict(src)
@@ -250,6 +252,18 @@ def validate_module(data):
     if protocol not in ('param', 'legacy_air_v1', 'legacy_lights_v1'):
         raise ValueError('قرارداد دستگاه نامعتبر است')
     result['protocol'] = protocol
+    if protocol == 'legacy_lights_v1' and 'action_labels' in data:
+        # نام‌ها فقط برچسب نمایشی هستند؛ کلید و مقدار فرمان قدیمی ثابت می‌مانند.
+        labels = data['action_labels']
+        allowed = {str(value) for value in range(1, 9)}
+        if not isinstance(labels, dict) or not set(labels) <= allowed:
+            raise ValueError('تعریف نام دکمه‌های چراغ نامعتبر است')
+        clean_labels = {}
+        for key, label in labels.items():
+            if not isinstance(label, str) or not 1 <= len(label.strip()) <= 80:
+                raise ValueError('نام هر دکمه باید بین ۱ تا ۸۰ نویسه باشد')
+            clean_labels[key] = label.strip()
+        result['action_labels'] = clean_labels
     for key, low, high in [('temperature', -50, 80), ('hysteresis', 0.1, 30)]:
         if data.get(key) is not None:
             result[key] = number(data[key], low, high, key)
@@ -761,6 +775,10 @@ class Application:
         if action == 'state': return self.motion.state()
         if action == 'configure': return self.motion.configure(data)
         if action == 'reset': return self.motion.reset()
+        if action == 'images': return dict(images=self.motion.images(data.get('offset', 0)))
+        if action == 'thumbnail': return self.motion.thumbnail(data.get('id'))
+        if action == 'image': return self.motion.image_chunk(data.get('id'), data.get('offset', 0))
+        if action == 'delete_image': return self.motion.delete_image(data.get('id'))
         raise ValueError('عملیات نامعتبر است')
 
     @property
@@ -949,6 +967,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, self.app.motion.configure(self.body()))
         if self.command == 'POST' and path == '/api/motion/reset':
             return self.reply(200, self.app.motion.reset())
+        if self.command == 'POST' and path == '/api/motion/media':
+            data = self.body()
+            if data.get('action') not in ('images', 'thumbnail', 'image', 'delete_image'):
+                return self.reply(400, dict(error='عملیات نامعتبر است'))
+            return self.reply(200, self.app.motion_request(data))
         alert_match = re.fullmatch('/api/modules/([a-z0-9_-]{1,40})/alerts', path)
         if alert_match:
             module = next((m for m in self.app.store.modules() if m['id'] == alert_match[1]), None)
@@ -1180,6 +1203,14 @@ def main():
     app.push.thread.start()
     app.alerts.thread.start()
     app.power.thread.start()
+    from drive_archive import DriveArchive
+    from eleknow_archive import EleknowArchive
+    app.drive = DriveArchive(app.store, app.directory)
+    app.eleknow = EleknowArchive(app.store, app.directory)
+    app.motion.upload_enabled = app.drive.enabled
+    app.motion.eleknow_enabled = app.eleknow.enabled
+    app.drive.thread.start()
+    app.eleknow.thread.start()
     app.motion.thread.start()
     def shutdown(signum, frame):
         app.collector.stop.set()
@@ -1187,6 +1218,8 @@ def main():
         app.alerts.stop.set()
         app.power.stop.set()
         app.motion.stop.set()
+        app.drive.stop.set()
+        app.eleknow.stop.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
         if tls_server:
             threading.Thread(target=tls_server.shutdown, daemon=True).start()
@@ -1199,6 +1232,8 @@ def main():
     app.alerts.thread.join(timeout=5)
     app.power.thread.join(timeout=5)
     app.motion.thread.join(timeout=5)
+    app.drive.thread.join(timeout=20)
+    app.eleknow.thread.join(timeout=12)
     app.power.close()
     server.server_close()
     if tls_server:

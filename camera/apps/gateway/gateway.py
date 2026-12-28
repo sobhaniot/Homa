@@ -3,11 +3,13 @@ import argparse
 import base64
 import collections
 import json
+import ipaddress
 import os
 from pathlib import Path
 import re
 import secrets
 import socket
+import socketserver
 import struct
 import subprocess
 import threading
@@ -30,6 +32,36 @@ def encrypt_ecb(value, key):
     operation = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
     return operation.update(value)+operation.finalize()
 
+
+_discovery_lock = threading.Lock()
+
+
+def discover_camera(device_id, timeout=3):
+    """فقط دوربین با شناسهٔ ثبت‌شده را در شبکهٔ محلی پیدا می‌کند."""
+    # پورت پاسخ V380 ثابت است؛ جستجوی چند دوربین نباید هم‌زمان آن را بگیرد.
+    with _discovery_lock, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        client.bind(('0.0.0.0', 10009))
+        client.settimeout(0.25)
+        client.sendto(b'NVDEVSEARCH^100', ('255.255.255.255', 10008))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                payload, source = client.recvfrom(8192)
+            except socket.timeout:
+                continue
+            parts = payload.decode('ascii', errors='replace').split('^')
+            if len(parts) < 13 or parts[0] != 'NVDEVRESULT' or parts[12] != str(device_id):
+                continue
+            try:
+                address = ipaddress.IPv4Address(source[0])
+                reported = ipaddress.IPv4Address(parts[3])
+            except ipaddress.AddressValueError:
+                continue
+            if address == reported and address.is_private and not address.is_loopback:
+                return str(address)
+    return None
+
 class Camera:
     def __init__(self, config, ffmpeg):
         self.config, self.ffmpeg = config, ffmpeg
@@ -37,6 +69,7 @@ class Camera:
         self.jpeg, self.timestamp, self.error = None, 0, 'در حال اتصال به دوربین'
         self.stop = threading.Event()
         self.process = None
+        self.last_discovery = float('-inf')
         threading.Thread(target=self.run,daemon=True).start()
 
     def video(self):
@@ -144,6 +177,17 @@ class Camera:
                 if process:
                     process.kill()
                     process.wait()
+            # نشانی کشف‌شده فقط در حافظه است؛ رمز و تنظیمات دستگاه تغییر نمی‌کند.
+            if not self.stop.is_set() and time.monotonic() - self.last_discovery >= 20:
+                self.last_discovery = time.monotonic()
+                try:
+                    address = discover_camera(self.config['device_id'])
+                    if address and address != self.config['ip']:
+                        self.config = dict(self.config, ip=address)
+                        print('Camera address updated:', self.config['id'], address, flush=True)
+                        continue
+                except OSError as error:
+                    print('Camera discovery unavailable:', type(error).__name__, flush=True)
             self.stop.wait(4)
 
 class Gateway:
@@ -234,6 +278,26 @@ def main():
     args=parser.parse_args()
     config=json.loads(Path(args.config).read_text())
     gateway=Gateway(config)
+    # عکس فقط از سوکت محلی با مجوز سیستم‌عامل در اختیار سرویس دزدگیر است.
+    class SnapshotHandler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.settimeout(2)
+            camera=gateway.cameras.get(config.get('alarm_camera', next(iter(gateway.cameras), '')))
+            if camera:
+                with camera.lock:
+                    if camera.jpeg and time.time()-camera.timestamp <= 6:
+                        self.request.sendall(camera.jpeg)
+    class SnapshotServer(socketserver.ThreadingUnixStreamServer):
+        daemon_threads=True
+    snapshot_server=None
+    if os.name != 'nt' and Path('/run/homa-camera').is_dir():
+        socket_path=Path('/run/homa-camera/snapshot.sock')
+        # سوکت باقی‌مانده از توقف قبلی فقط در پوشهٔ اختصاصی سرویس پاک می‌شود.
+        if socket_path.exists():
+            socket_path.unlink()
+        snapshot_server=SnapshotServer(str(socket_path),SnapshotHandler)
+        socket_path.chmod(0o660)
+        threading.Thread(target=snapshot_server.serve_forever,daemon=True).start()
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path!='/health':
@@ -270,6 +334,10 @@ def main():
     try:
         server.serve_forever()
     finally:
+        if snapshot_server:
+            snapshot_server.shutdown()
+            snapshot_server.server_close()
+            socket_path.unlink(missing_ok=True)
         for camera in gateway.cameras.values():
             camera.stop.set()
             if camera.process:

@@ -10,6 +10,8 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -33,10 +35,20 @@ class MotionAlarmService : Service() {
         }
         val stop = PendingIntent.getService(this, 91, Intent(this, MotionAlarmService::class.java).setAction("stop"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val open = PendingIntent.getActivity(this, 92, Intent(this, MainActivity::class.java),
+        val open = PendingIntent.getActivity(this, 92, Intent(this, MainActivity::class.java)
+            .putExtra("route", "/motion"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
+        // تصویر کوچک از اعلان FCM می‌آید؛ ورودی نامعتبر نباید سرویس صوتی را متوقف کند.
+        val encoded = intent?.getStringExtra("image")
+        if (encoded != null && encoded.length <= 3100) {
+            try {
+                val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (bitmap != null) builder.setStyle(Notification.BigPictureStyle().bigPicture(bitmap))
+            } catch (_: Exception) { }
+        }
         val notification = builder.setSmallIcon(R.drawable.homa_notification)
             .setContentTitle("دزدگیر هما").setContentText(intent?.getStringExtra("body") ?: "حرکت تشخیص داده شد")
             .setCategory(Notification.CATEGORY_ALARM).setContentIntent(open)
@@ -76,8 +88,9 @@ class MotionAlarmService : Service() {
         fun stopSound(context: Context) {
             context.stopService(Intent(context, MotionAlarmService::class.java))
         }
-        fun start(context: Context, body: String) {
+        fun start(context: Context, body: String, image: String? = null) {
             val intent = Intent(context, MotionAlarmService::class.java).putExtra("body", body)
+                .putExtra("image", image)
             try {
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
                 else context.startService(intent)
