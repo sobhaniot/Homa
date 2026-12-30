@@ -3,32 +3,15 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'alarm_gallery.dart';
+import 'eleknow_login.dart';
 
-// مجوز شخصی وردپرس فقط در حافظهٔ این نشست می‌ماند.
+// اطلاعات ورود پس از اعتبارسنجی در مخزن امن دستگاه نگه داشته می‌شود.
 Future<void> openEleknowGallery(BuildContext context) async {
-  var user = '', password = '';
-  final approved = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-    title: const Text('آرشیو الکنو'),
-    content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-      TextField(decoration: const InputDecoration(labelText: 'نام کاربری وردپرس'),
-        onChanged: (value) => user = value.trim(), autocorrect: false),
-      TextField(decoration: const InputDecoration(labelText: 'رمز برنامهٔ وردپرس'),
-        obscureText: true, autocorrect: false, enableSuggestions: false,
-        onChanged: (value) => password = value.trim()),
-    ])),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('لغو')),
-      FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('ورود')),
-    ],
-  ));
-  if (approved != true || !context.mounted) return;
-  if (user.isEmpty || user.contains(':') || password.isEmpty) {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('نام کاربری و رمز برنامه را وارد کنید')));
-    return;
-  }
+  final credentials = await askEleknowCredentials(context);
+  if (credentials == null || !context.mounted) return;
+  final (user, password) = credentials;
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
   final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
-  password = '';
   Future<Uint8List> call(String method, {String? id, int? offset}) async {
     if (id != null && !RegExp(r'^[a-f0-9]{32}$').hasMatch(id)) {
       throw const FormatException('شناسهٔ نامعتبر');
